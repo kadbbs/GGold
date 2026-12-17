@@ -18,6 +18,7 @@ from .market import Market
 from .remote import RemoteMarket, market_mcp
 from .state import State
 from .tools import build_mcp
+from .tunnel import supervise, tunnel_command
 
 
 def website(engine):
@@ -27,6 +28,7 @@ def website(engine):
     @app.get("/api/status")
     async def status():
         return dict(
+            tunnel=getattr(engine.market, "tunnel_status", "disabled"),
             market=engine.market.snapshot[1],
             market_error=engine.market.error,
             status=engine.status,
@@ -77,6 +79,11 @@ def load_config(mode=None):
             raise ValueError("行情 MCP 地址或端口无效")
     if mode == "agent":
         opts = cfg["market_client"]
+        opts["ssh_target"] = os.environ.get("GGOLD_SSH_TARGET") or opts.get(
+            "ssh_target"
+        )
+        if opts["ssh_target"]:
+            tunnel_command(cfg)
         remote = urlparse(opts["url"])
         if (
             not remote.hostname
@@ -246,7 +253,12 @@ async def serve(mode=None):
                 await asyncio.sleep(0.05)
             jobs.append(asyncio.create_task(stop.wait()))
             if mode == "agent":
-                jobs.append(asyncio.create_task(market.run()))
+                task = (
+                    supervise(market, tunnel_command(cfg))
+                    if opts.get("ssh_target")
+                    else market.run()
+                )
+                jobs.append(asyncio.create_task(task))
             else:
                 market.start()
             if state:

@@ -2,7 +2,41 @@
 
 在本机运行的国内商品期货研究助手。打开 [本地看板](http://127.0.0.1:8000/) 查看最新建议、历史记录和 GPT 设置的关注条件。在行情有效时可以点击「立即分析」。网页采用 FastAPI 与原生 HTML、CSS、JavaScript，无需前端构建。
 
-## v0.2.0 部署模式
+## 一键部署两台服务器
+
+只需在**分析机**上准备这份仓库。部署程序通过 SSH 将行情端所需代码、依赖锁文件和项目配置传到行情机，生成共享令牌，安装依赖，启动两端服务并等候真实行情。分析端在交易时段会自动开始调用 Codex。请确认数据许可覆盖两端部署和使用范围。
+
+首次准备只做一次。
+
+- 两台机器都需要 Linux、Bash、uv 和可用的用户级 systemd。行情机还需要 tar、sshd 和允许本地端口转发。两端都需能下载各自的 Python 依赖。
+- 在行情机登录用户的 `~/.bashrc` 中导出 `TQ_USERNAME` 和 `TQ_PASSWORD`。无需在行情机安装 Codex。分析机需已登录 Codex。
+- 分析机安装 OpenSSH 客户端，先用 `ssh user@market-host` 核对主机指纹。确保 `ssh -o BatchMode=yes user@market-host true` 成功，且后台服务能使用该密钥。建议配置专用低权限用户与密钥。非默认端口、密钥路径或跳板机可写进 `~/.ssh/config`，然后用主机别名代替 `user@market-host`。避免依赖仅当前终端可用的 SSH agent。
+- 建议保持默认端口。分析机本地 8000、8001、8011 和行情机本地 8011 应空闲，关闭旧的手动转发。公网仅需能访问 SSH，无需开放 GGold 端口。
+
+从分析机仓库根目录执行，替换行情机地址。
+
+```bash
+./deploy.sh user@market-host
+```
+
+部署完成后，从分析机访问 [本地看板](http://127.0.0.1:8000/)。从个人电脑查看可执行 `ssh -NT -L 8000:127.0.0.1:8000 user@agent-host`。日常操作都在分析机执行。
+
+```bash
+./deploy.sh status    # 两端服务状态
+./deploy.sh stop      # 停止两端及隧道，保留数据
+./deploy.sh           # 使用已保存的目标，重新部署、更新并启动
+```
+
+- 行情机安装目录为 `~/.local/share/ggold-market`。更新将覆盖其中的程序和 settings.yaml。部署不会上传本地 .env、研究文件、SQLite 数据库或 SSH 私钥。自定义提示词等配置会随 settings.yaml 同步，请勿在其中写入秘密。
+- 共享令牌保存在分析机 `var/agent.env` 和行情机 `var/market.env`，由 systemd 读取。请保护这两个文件。切换目标前执行 stop 并安全移走原分析机的 agent.env。服务占用当前用户的 ggold 单元，重新部署会替换同一目录下正在运行的服务。请勿与其他账号或环境共享密钥。
+- 进程异常退出由 systemd 尝试重启。当前为临时用户单元，不含重启机器后自动启动。请确保用户会话注销后用户管理器仍然运行。机器重启后在分析机执行 `./deploy.sh`。
+- `/api/status` 中的 `tunnel` 表示 SSH 转发状态。若 SSH 已连接但没有行情，请检查 `market_error`、行情机登录环境及两端的 `./service.sh logs`。部署失败不会自动回滚已更新的主机，修复后可重新执行。
+
+### 仅托管 SSH 隧道
+
+如果两端程序和共享令牌已经部署好，只需在分析机配置 `market_client.ssh_target` 为 SSH 别名或 `user@host`，然后执行 `./run.sh agent`。环境变量 `GGOLD_SSH_TARGET` 优先。SSH 由分析端启动并随其退出，20 秒一次保活，连续 3 次未响应会断开，默认 5 秒后重试。本地转发端口取自 `market_client.url`，目标端口取自 `market_server.port`，两侧均为 127.0.0.1。使用 HTTPS 或已手动建立隧道时保持 ssh_target 为空且不设置该环境变量。
+
+## 三种部署模式
 
 同一仓库可在两台 Linux 服务器上分别运行行情和分析。默认仍为单机。使用 `./run.sh` 时读取 `config/settings.yaml` 的 `deployment.mode`，显式传入的模式优先。本版保留原来的 SQLite 表和研究目录，无需迁移表结构。
 
@@ -12,7 +46,7 @@
 | `./run.sh market` | 天勤凭据、共享行情令牌 | 本机只读行情 MCP 8011 |
 | `./run.sh agent` | Codex 登录、共享行情令牌、行情地址 | 本机网页 8000、研究 MCP 8001 |
 
-### 两台机器首次部署
+### 手动部署两台机器（可选）
 
 两端使用同一版本，准备 uv 和 Bash，确保系统时间同步。跨机器传输数据前核对行情许可。下面使用 SSH 本地转发，两端都无需把 GGold 端口暴露到公网。
 

@@ -12,6 +12,7 @@ market_server:
 
 # agent 通过此地址获取行情，tq_mcp.url 仍是 Codex 在本机使用的接口。
 market_client:
+  ssh_target: null  # 填 user@host 或 ~/.ssh/config 别名后由 agent 管理隧道，也可设 GGOLD_SSH_TARGET
   url: http://127.0.0.1:8011/mcp
   token_env: GGOLD_MARKET_TOKEN
   timeout_seconds: 40
