@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+from pathlib import Path
 from urllib.parse import urlparse
 
 log = logging.getLogger("ggold")
@@ -19,8 +20,11 @@ def check_target(target):
 
 
 def ssh_args():
+    key = Path("var/market_key").resolve()
+    identity = ["-i", str(key)] if key.is_file() else []
     return [
         "ssh",
+        *identity,
         "-o",
         "BatchMode=yes",
         "-o",
