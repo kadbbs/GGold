@@ -11,6 +11,16 @@ cd GGold
 
 已有仓库在目录内执行 `git pull --ff-only` 即可。使用支持用户级 systemd 的普通账号，准备好 Git、Bash、curl 和 OpenSSH。脚本自动安装 uv 和本机角色所需的依赖。
 
+需要配置凭证时，在对应机器上复制[环境变量样例](.env.example)。已有 `.env` 会保留。
+
+```bash
+cp -n .env.example .env
+chmod 600 .env
+nano .env
+```
+
+行情机填写天勤账号和密码。分析机仅在启用飞书推送时填写 Webhook 和签名密钥，并将 `config/settings.yaml` 中的 `output.feishu.enabled` 改为 `true`。
+
 ## 国内行情机
 
 在 `~/.bashrc` 中导出 `TQ_USERNAME` 和 `TQ_PASSWORD`，或在项目根目录的 `.env` 中填写这两个变量。已有配置可直接运行。
