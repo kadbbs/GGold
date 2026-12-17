@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GGold · 商品期货研究</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><svg width="35" height="32" viewBox="0 0 35 32" fill="#b38b40"><path d="M12 3h12l-4 9H8zM6 15h12l-5 11H1zM21 15h12l-5 11H16z"/></svg>GGold</div>
+  <span class="division">商品期货研究</span>
+  <div class="status"><i></i><span id="feed">连接行情中</span></div>
+  <time id="clock"></time>
+</div></header>
+<main class="wrap">
+  <section class="banner">
+    <svg id="wave" viewBox="0 0 640 210" preserveAspectRatio="none" aria-hidden="true"></svg>
+    <div class="row"><div><div class="kicker" id="day"></div><h1>国内商品期货</h1></div>
+      <button id="refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 6v6h-6M4 18v-6h6M5 9a8 8 0 0 1 15 3M4 12a8 8 0 0 0 15 3"/></svg><span>立即分析</span></button>
+    </div>
+    <div class="metrics">
+      <div>覆盖合约<strong id="total">—</strong></div>
+      <div>有成交价<strong id="priced">—</strong></div>
+      <div>行情时间<strong id="latest">—</strong></div>
+      <div>下轮分析<strong id="next">—</strong></div>
+    </div>
+  </section>
+  <p id="error" role="status" hidden></p>
+  <section class="layout">
+    <article>
+      <div class="row heading"><h2 id="title">最新建议</h2><span id="stamp"></span></div>
+      <div id="advice"></div>
+    </article>
+    <aside>
+      <div role="tablist"><button role="tab" id="reports" aria-selected="true">分析记录</button><button role="tab" id="watches" aria-selected="false">关注条件</button></div>
+      <div id="list"></div>
+      <button hidden id="more">加载更早记录</button>
+    </aside>
+  </section>
+  <footer>GGold · 仅供研究参考，期货交易存在风险。所有时间均为北京时间。</footer>
+</main>
+</body></html>

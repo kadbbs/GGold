@@ -1,0 +1,270 @@
+import asyncio
+import sys
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+from ggold.__main__ import load_config, website
+from ggold.agent import Advice, AnalysisError, Engine, Idea
+from ggold.market import now, select, session, stats
+from ggold.state import State, Watch
+from ggold.tools import build_mcp
+
+
+@pytest.fixture
+def engine(tmp_path):
+    cfg = load_config()
+    cfg["runtime"].update(work_dir=str(tmp_path), python_env=sys.prefix)
+    cfg["watches"]["store"] = str(tmp_path / "db")
+    state = State(cfg)
+    q = dict(
+        symbol="SHFE.au2702",
+        last_price=100,
+        datetime=now().strftime("%F %T.%f"),
+        main=True,
+        product="SHFE.au",
+        trading_time=dict(day=[], night=[]),
+    )
+    rows = {q["symbol"]: q}
+    snap = (rows, stats(rows, now(), {}))
+    market = SimpleNamespace(
+        snapshot=snap, request=AsyncMock(return_value=snap), error=None, days={}
+    )
+    yield Engine(state, market)
+    state.db.close()
+
+
+def test_selection():
+    cfg = load_config()["market"]
+    symbols = ["CZCE.SR609", "SHFE.au2702", "SHFE.au2704"]
+    assert select(symbols, cfg, set()) == symbols
+    cfg.update(include_products=["SHFE.au"], main_only=True)
+    assert select(symbols, cfg, {symbols[1]}) == symbols[1:2]
+    cfg["exclude_products"] = ["SHFE.au"]
+    assert not select(symbols, cfg, {symbols[1]})
+
+
+def test_night_and_break():
+    periods = {"day": [["09:00:00", "10:15:00"]], "night": [["21:00:00", "26:30:00"]]}
+    fri, mon = date(2026, 12, 18), date(2026, 12, 21)
+    cal = {fri: True, mon: True}
+
+    def active(value):
+        return session(datetime.fromisoformat(value), periods, cal)
+
+    assert active("2026-12-18 10:14") == fri
+    assert not active("2026-12-18 10:15")
+    assert active("2026-12-18 23:12") == active("2026-12-19 01:15") == mon
+    assert not active("2026-12-19 02:30")
+    cal[mon] = False
+    assert not active("2026-12-18 21:00")
+
+
+def test_watches(engine):
+    state = engine.state
+    rows, coverage = engine.market.snapshot
+    row = next(iter(rows.values()))
+    watch = Watch(
+        id="level",
+        reason="测试",
+        kind="market_update",
+        symbol=row["symbol"],
+        threshold=100,
+        cooldown_seconds=0,
+    )
+    state.upsert(watch)
+    state.tick(rows, coverage, engine.request)
+    assert engine.signal.is_set() and len(engine.pending) == 1
+    s2 = State(state.cfg)
+    calls = []
+    s2.tick(rows, coverage, calls.append)
+    assert len(calls) == 0
+    row["last_price"] = 80
+    s2.tick(rows, coverage, calls.append)
+    row["last_price"] = 120
+    s2.tick(rows, coverage, calls.append)
+    assert len(calls) == 1
+    s2.control("level", "delete")
+    s2.upsert(
+        Watch(id="at", kind="at_time", reason="测试", at=now() - timedelta(seconds=30))
+    )
+    s2.tick(rows, coverage, calls.append)
+    assert not s2.watches["at"]["enabled"] and len(calls) == 2
+    s2.db.close()
+
+
+def test_script(engine):
+    s = engine.state
+    (s.work / "test.py").write_text('print(\'{"match": true, "evidence":"ok"}\')')
+    with pytest.raises(ValueError):
+        s.script("../outside.py")
+    s.upsert(Watch(id="run", kind="script", reason="测试", script="test.py"))
+
+    async def run():
+        s.tick(*engine.market.snapshot, engine.request)
+        await asyncio.gather(*s.jobs.values())
+        assert next(iter(engine.pending.values()))["evidence"] == "ok"
+        name = s.background("test.py")
+        await s.jobs[name]
+        assert "exit=0" in (s.work / name).read_text()
+
+    asyncio.run(run())
+
+
+def test_valid_advice(engine):
+    engine.codex = AsyncMock(return_value=Advice(summary="观望", ideas=[]))
+    report = asyncio.run(engine.analyse([{"source": "schedule"}]))
+    assert (
+        report["summary"] == "观望"
+        and "SHFE.au2702" in (engine.state.work / "market.csv").read_text()
+    )
+    engine.codex.return_value.ideas = [
+        Idea(symbols=["bad"], direction="观望", advice="等待", risk="无")
+    ]
+    with pytest.raises(AnalysisError):
+        asyncio.run(engine.analyse([]))
+    assert len(engine.state.history()) == 1
+    engine.market.snapshot[1]["valid"] = False
+    with pytest.raises(AnalysisError):
+        asyncio.run(engine.analyse([]))
+    assert engine.codex.await_count == 2
+
+
+def test_web(engine):
+    async def test():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=website(engine)),
+            base_url="http://127.0.0.1",
+        ) as client:
+            assert (await client.get("/")).status_code == 200
+            assert (await client.post("/api/analyse")).status_code == 403
+            for code in [200, 409]:
+                assert (
+                    await client.post("/api/analyse", headers={"X-GGold": "manual"})
+                ).status_code == code
+            assert not (await client.get("/api/status")).json()["reports"]
+
+    asyncio.run(test())
+
+
+def test_mcp(engine):
+    async def test():
+        app = build_mcp(engine)
+        async with app.app.router.lifespan_context(app.app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app)
+            ) as client:
+                url = "http://127.0.0.1:8001/mcp"
+                assert (await client.get(url)).status_code == 401
+                client.headers["Authorization"] = "Bearer " + engine.token
+                async with streamable_http_client(url, http_client=client) as (
+                    read,
+                    write,
+                    _,
+                ):
+                    async with ClientSession(read, write) as m:
+                        await m.initialize()
+                        tools = {t.name for t in (await m.list_tools()).tools}
+                        assert {
+                            "history",
+                            "market_snapshot",
+                            "set_watch",
+                            "start_research",
+                        } <= tools
+                        result = await m.call_tool(
+                            "get_quotes", {"symbols": ["SHFE.au2702"]}
+                        )
+                        assert (
+                            not result.isError
+                            and "SHFE.au2702" in result.content[0].text
+                        )
+                        result = await m.call_tool(
+                            "set_watch",
+                            {
+                                "watch": dict(
+                                    id="smoke",
+                                    kind="market_update",
+                                    symbol="SHFE.au2702",
+                                    threshold=100,
+                                    reason="测试",
+                                )
+                            },
+                        )
+                        assert not result.isError and "smoke" in engine.state.watches
+
+    asyncio.run(test())
+
+
+def test_feishu_signature_and_changed_content(engine, monkeypatch):
+    import base64
+    import hashlib
+    import hmac
+
+    requests = []
+
+    class Fake:
+        def __init__(self, **opts):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, url, json):
+            requests.append(json)
+            return httpx.Response(
+                200, json={"code": 0}, request=httpx.Request("POST", url)
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", Fake)
+    engine.notify = ("https://example.invalid/test", "test-secret")
+    engine.cfg["output"]["feishu"]["push"] = "on_change"
+    report = {"summary": "测试内容", "ideas": [], "created": "12:00"}
+    asyncio.run(engine.push(report))
+    asyncio.run(engine.push({**report, "created": "12:05"}))
+    assert len(requests) == 1
+    body = requests[0]
+    digest = hmac.new(
+        (body["timestamp"] + "\ntest-secret").encode(), b"", hashlib.sha256
+    ).digest()
+    assert body["sign"] == base64.b64encode(digest).decode()
+    assert report["summary"] in body["content"]["text"]
+
+
+def test_timeout_and_merge(engine):
+    async def delayed(events):
+        assert {e["source"] for e in events} == {"manual", "watch"}
+        assert len(events) == 2
+        await asyncio.sleep(1)
+
+    async def test():
+        engine.cfg["schedule"]["timeout_seconds"] = 0.02
+        engine.analyse = delayed
+        engine.request({"source": "manual"})
+        for _ in range(2):
+            engine.request({"source": "watch", "id": "same"})
+        task = asyncio.create_task(engine.run())
+        await asyncio.sleep(0.1)
+        assert "超时" in engine.error
+        assert not engine.running and not engine.state.history()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(test())
+
+
+def test_stale_data():
+    dt = datetime.fromisoformat("2026-12-18T09:05:00+08:00")
+    q = {
+        "datetime": "2026-12-18 09:00:00.000000",
+        "last_price": 100,
+        "trading_time": {"day": [["09:00:00", "10:15:00"]], "night": []},
+    }
+    assert not stats({"q": q}, dt, {dt.date(): True})["valid"]

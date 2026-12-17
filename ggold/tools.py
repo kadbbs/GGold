@@ -1,0 +1,137 @@
+import csv
+import secrets
+from typing import Literal
+from urllib.parse import urlparse
+
+from mcp.server.fastmcp import FastMCP
+from starlette.responses import Response
+
+from .state import Watch
+
+
+def export(rows, path):
+    with path.with_suffix(".tmp").open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(
+            stream,
+            fieldnames=[k for k in next(iter(rows.values())) if k != "trading_time"],
+            extrasaction="ignore",
+        )
+        writer.writeheader()
+        writer.writerows(rows.values())
+    path.with_suffix(".tmp").replace(path)
+
+
+class TokenAuth:
+    def __init__(self, app, token):
+        self.app, self.token = app, token
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            key = dict(scope["headers"]).get(b"authorization", b"")
+            if not secrets.compare_digest(key, b"Bearer " + self.token.encode()):
+                return await Response(status_code=401)(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
+def build_mcp(engine):
+    state, market, cfg = engine.state, engine.market, engine.cfg
+    url = urlparse(cfg["tq_mcp"]["url"])
+    mcp = FastMCP(
+        "GGold", stateless_http=True, json_response=True, streamable_http_path=url.path
+    )
+
+    @mcp.tool()
+    async def market_snapshot(
+        offset: int = 0, limit: int = 40, main_only: bool = False, product: str = ""
+    ) -> dict:
+        """当前合约列表及基础行情。product 如 SHFE.au。完整全市场快照可直接读研究目录 market.csv。"""
+        rows, coverage = market.snapshot
+        items = [
+            q
+            for q in rows.values()
+            if (not main_only or q["main"]) and (not product or product == q["product"])
+        ]
+        start = max(0, offset)
+        page = items[start : start + min(100, max(1, limit))]
+        engine.queried.update(q["symbol"] for q in page)
+        return dict(
+            coverage=coverage,
+            count=len(items),
+            rows=page,
+        )
+
+    @mcp.tool()
+    async def get_quotes(symbols: list[str]) -> list[dict]:
+        """按实际合约代码批量读取最新行情、交易时段、合约资料和主力标记。"""
+        rows = market.snapshot[0]
+        if len(symbols) > 100 or any(s not in rows for s in symbols):
+            raise ValueError("请使用配置范围内的实际合约，每次最多100个")
+        engine.queried.update(symbols)
+        return [rows[s] for s in symbols]
+
+    @mcp.tool()
+    async def trading_calendar() -> dict:
+        """交易日历及当前交易日。日期和交易时段均为北京时间。"""
+        return dict(
+            coverage=market.snapshot[1],
+            days={str(d): v for d, v in market.days.items()},
+        )
+
+    @mcp.tool()
+    async def history(
+        symbol: str,
+        kind: Literal["klines", "ticks"] = "klines",
+        seconds: int = 300,
+        count: int = 100,
+        save_file: bool = False,
+    ) -> dict:
+        """天勤K线或Tick，datetime 为 Unix 纳秒，最后一根K线可能未完成。超过200条自动写入研究目录 CSV。"""
+        if seconds <= 0:
+            raise ValueError("周期需为正数")
+        data = await market.request(kind, symbol, seconds, count)
+        engine.queried.add(symbol)
+        if data and (save_file or count > 200):
+            path = state.work / f"{symbol}-{kind}-{seconds}-{count}.csv"
+            export(dict(enumerate(data)), path)
+            return dict(file=str(path), count=len(data))
+        return dict(rows=data)
+
+    if cfg["analysis"]["history"] == "on_demand":
+
+        @mcp.tool()
+        async def past_advice(limit: int = 5, before: int | None = None) -> list[dict]:
+            """读取过往建议，before 为向前翻页的报告 ID。"""
+            return state.history(limit, before)
+
+    if cfg["watches"]["enabled"] and cfg["watches"]["managed_by_agent"]:
+
+        @mcp.tool()
+        async def set_watch(watch: Watch) -> dict:
+            """自主设置关注，稳定 id 用于更新。行情用实际 symbol、op、threshold，定时用带时区的 at。
+            脚本为研究目录中的 Python 文件，在 stdout 输出一行 {"match":true,"evidence":"说明"}。
+            条件由假转真时重新唤醒分析。建议为短期关注设置 expires。"""
+            if watch.symbol and watch.symbol not in market.snapshot[0]:
+                raise ValueError("未找到该合约")
+            return state.upsert(watch)
+
+        @mcp.tool()
+        async def list_watches() -> list[dict]:
+            """列出持久化关注及触发状态。"""
+            return list(state.watches.values())
+
+        @mcp.tool()
+        async def manage_watch(
+            id: str, action: Literal["pause", "resume", "delete"]
+        ) -> str:
+            """暂停、恢复或撤销一条关注。"""
+            state.control(id, action)
+            return "OK"
+
+    if cfg["runtime"]["background_jobs"]:
+
+        @mcp.tool()
+        async def start_research(script: str) -> dict:
+            """异步运行研究目录下的 Python 脚本，返回日志文件名。跨分析轮次运行，服务退出时终止。"""
+            return dict(log=state.background(script))
+
+    return TokenAuth(mcp.streamable_http_app(), engine.token)

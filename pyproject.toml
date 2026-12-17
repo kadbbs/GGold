@@ -1,0 +1,15 @@
+[project]
+name = "ggold"
+version = "0.1.0"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+  "fastapi>=0.120,<1", "uvicorn>=0.36,<1", "mcp>=1.25,<2",
+  "tqsdk==3.10.6", "openai-codex==0.178.0", "httpx>=0.28,<1", "pyyaml>=6",
+  "pydantic>=2.10,<3", "pandas>=2,<4"
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "playwright>=1.55"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
