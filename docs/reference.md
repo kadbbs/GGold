@@ -1,6 +1,6 @@
 # 手动部署与配置参考
 
-[返回一键部署](../README.md)
+[返回双机部署](../README.md)
 
 ## 三种部署模式
 
@@ -12,37 +12,13 @@
 | `./run.sh market` | 天勤凭据、共享行情令牌 | 本机只读行情 MCP 8011 |
 | `./run.sh agent` | Codex 登录、共享行情令牌、行情地址 | 本机网页 8000、研究 MCP 8001 |
 
-### 仅托管 SSH 隧道
+### 双机部署与 SSH
 
-如果两端程序和共享令牌已经部署好，只需在分析机配置 `market_client.ssh_target` 为 SSH 别名或 `user@host`，然后执行 `./run.sh agent`。环境变量 `GGOLD_SSH_TARGET` 优先。SSH 由分析端启动并随其退出，20 秒一次保活，连续 3 次未响应会断开，默认 5 秒后重试。本地转发端口取自 `market_client.url`，目标端口取自 `market_server.port`，两侧均为 127.0.0.1。使用 HTTPS 或已手动建立隧道时保持 ssh_target 为空且不设置该环境变量。
+[双机启动命令](../README.md)只管理当前机器。行情机在 `~/.config/ggold/market.token` 保存本用户的行情令牌。分析机私钥位于 `var/market_key`，专用公钥写入行情机的 `~/.ssh/authorized_keys`，限制远端命令为读取令牌、本地转发目标为行情端口。停用时可按公钥内容移除对应条目。两端服务分别读取本机 `var/market.env`、`var/agent.env`，请勿提交或分享这些文件。
 
-### 手动部署两台机器（已有 SSH 隧道或使用 HTTPS）
+分析机每 20 秒发送 SSH 保活，连续 3 次未响应会断开。默认每 5 秒重试。本地转发端口取自 `market_client.url`，目标端口取自 `market_server.port`，默认均为 127.0.0.1:8011。两端应保持行情端口一致。查看分析机 `http://127.0.0.1:8000/api/status`，确认 `tunnel` 为 connected、`market_error` 为空且 `market.total` 大于零。
 
-两端使用同一版本，准备 uv 和 Bash，确保系统时间同步。跨机器传输数据前核对行情许可。下面使用 SSH 本地转发，两端都无需把 GGold 端口暴露到公网。
-
-1. 生成一次随机令牌，例如 `openssl rand -hex 32`。通过安全渠道在两端设置相同的 `GGOLD_MARKET_TOKEN`。令牌至少 32 位，不写进 Git。前台可用 `read -rsp 'Market token ' GGOLD_MARKET_TOKEN && export GGOLD_MARKET_TOKEN` 输入。
-2. 在行情机设置 `TQ_USERNAME`、`TQ_PASSWORD`，在项目根目录运行以下命令。合约范围只由行情机的 `market` 配置决定。此端不需要 Codex 或飞书账号。
-
-   ```bash
-   uv sync --locked --python 3.11 --no-default-groups --group market
-   ./run.sh market
-   ```
-
-3. 在分析机的单独终端建立并保持隧道，将 `user@market-host` 替换为行情机 SSH 地址。长期运行时需另行管理隧道的重连。
-
-   ```bash
-   ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:8011:127.0.0.1:8011 user@market-host
-   ```
-
-4. 在分析机完成 Codex 登录，设置同一令牌。无需天勤账号。保留 `market_client.url` 默认值 `http://127.0.0.1:8011/mcp`，不要改动本地研究接口 `tq_mcp.url`。如使用 HTTPS，请通过 TLS 反向代理转发到行情机本地 8011，保留 Authorization、重写 Host 为上游本地地址，配置完整的 HTTPS 地址及 /mcp 路径。客户端直连，忽略环境代理，远程明文 HTTP 会被拒绝。
-
-   ```bash
-   uv sync --locked --python 3.11 --no-default-groups --group agent
-   codex login status
-   ./run.sh agent
-   ```
-
-5. 在分析机访问 `http://127.0.0.1:8000/api/status`，确认 `market_error` 为空且 `market.total` 大于零。休市时自动调度暂停。可从个人电脑运行 `ssh -NT -L 8000:127.0.0.1:8000 user@agent-host`，再打开本地看板。
+前台运行 `./run.sh` 时自行导出所需环境变量。双机前台模式需要相同的 `GGOLD_MARKET_TOKEN`，分析机通过 `GGOLD_SSH_TARGET` 或 `market_client.ssh_target` 指定 SSH 地址。使用已有 HTTPS 代理时保持 SSH 地址为空，配置 `market_client.url` 为完整的 HTTPS 地址及 /mcp 路径。
 
 行情端只提供 `snapshot`、`history` 两个 MCP 工具。分析端建立连接后同步全部合约，默认每秒拉取增量，定时分析前刷新全量。游标失效或合约变化时重新同步。检测到断线会清空内存行情，默认每 5 秒重连，已发布的报告仍可查看。K 线和 Tick 数据由分析端写入本地 CSV。研究工具、脚本、额外关注、数据库、网页与飞书均在分析端运行。行情端共享令牌与 Codex 本地 MCP 临时令牌相互独立。
 

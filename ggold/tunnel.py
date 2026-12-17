@@ -21,7 +21,7 @@ def check_target(target):
 
 def ssh_args():
     key = Path("var/market_key").resolve()
-    identity = ["-i", str(key)] if key.is_file() else []
+    identity = ["-i", str(key), "-o", "IdentitiesOnly=yes"] if key.is_file() else []
     return [
         "ssh",
         *identity,

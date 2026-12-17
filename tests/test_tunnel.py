@@ -1,15 +1,12 @@
 import asyncio
-import io
 import os
 import sys
-import tarfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from ggold.__main__ import load_config
-from ggold.deploy import package
 from ggold.tunnel import check_target, supervise, tunnel_command
 
 
@@ -28,15 +25,6 @@ def test_tunnel_options(monkeypatch):
     cfg["market_client"]["url"] = "https://example.org/mcp"
     with pytest.raises(ValueError):
         tunnel_command(cfg)
-
-
-def test_market_package():
-    with tarfile.open(fileobj=io.BytesIO(package("a" * 64))) as tar:
-        assert tar.getmember("var/market.env").mode == 0o600
-        assert {k for k in tar.getnames() if k.startswith("var/")} == {"var/market.env"}
-        assert not {".env", "ggold/agent.py", "ggold/deploy.py"}.intersection(
-            tar.getnames()
-        )
 
 
 def test_no_fallback_to_occupied_port():
