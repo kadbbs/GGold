@@ -3,10 +3,10 @@ revision = 5
 requires-python = ">=3.11, <3.13"
 resolution-markers = [
     "python_full_version >= '3.12' and sys_platform == 'win32'",
-    "python_full_version < '3.12' and sys_platform == 'win32'",
     "python_full_version >= '3.12' and sys_platform == 'emscripten'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version >= '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
@@ -375,24 +375,29 @@ wheels = [
 
 [[package]]
 name = "ggold"
-version = "0.1.0"
+version = "0.2.0"
 source = { virtual = "." }
+default-groups = ["agent", "dev", "market"]
 dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "mcp" },
-    { name = "openai-codex" },
     { name = "pandas" },
     { name = "pydantic" },
     { name = "pyyaml" },
-    { name = "tqsdk" },
     { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
+agent = [
+    { name = "openai-codex" },
+]
 dev = [
     { name = "playwright" },
     { name = "pytest" },
+]
+market = [
+    { name = "tqsdk" },
 ]
 
 [package.metadata]
@@ -400,19 +405,19 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.120,<1" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "mcp", specifier = ">=1.25,<2" },
-    { name = "openai-codex", specifier = "==0.178.0" },
     { name = "pandas", specifier = ">=2,<4" },
     { name = "pydantic", specifier = ">=2.10,<3" },
     { name = "pyyaml", specifier = ">=6" },
-    { name = "tqsdk", specifier = "==3.10.6" },
     { name = "uvicorn", specifier = ">=0.36,<1" },
 ]
 
 [package.metadata.requires-dev]
+agent = [{ name = "openai-codex", specifier = "==0.178.0" }]
 dev = [
     { name = "playwright", specifier = ">=1.55" },
     { name = "pytest", specifier = ">=8" },
 ]
+market = [{ name = "tqsdk", specifier = "==3.10.6" }]
 
 [[package]]
 name = "graphql-core"

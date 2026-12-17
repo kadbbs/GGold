@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import contextlib
 import fcntl
@@ -13,8 +14,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .agent import Engine
 from .market import Market
+from .remote import RemoteMarket, market_mcp
 from .state import State
 from .tools import build_mcp
 
@@ -63,10 +64,46 @@ class LocalServer(uvicorn.Server):
         yield
 
 
-def load_config():
+def load_config(mode=None):
     cfg = yaml.safe_load(Path("config/settings.yaml").read_text())
+    deployment = cfg.setdefault("deployment", {})
+    mode = mode or deployment.get("mode", "standalone")
+    if mode not in ("standalone", "market", "agent"):
+        raise ValueError("未知部署模式")
+    deployment["mode"] = mode
+    if mode == "market":
+        server = cfg["market_server"]
+        if not server["host"] or not 1 <= server["port"] <= 65535:
+            raise ValueError("行情 MCP 地址或端口无效")
+    if mode == "agent":
+        opts = cfg["market_client"]
+        remote = urlparse(opts["url"])
+        if (
+            not remote.hostname
+            or remote.username is not None
+            or not remote.path
+            or not (
+                remote.scheme == "https"
+                or (
+                    remote.scheme == "http"
+                    and remote.hostname in ("localhost", "127.0.0.1", "::1")
+                )
+            )
+        ):
+            raise ValueError("远程 MCP 需使用 HTTPS 或本机 SSH 隧道地址")
+        if (
+            min(opts[k] for k in ("timeout_seconds", "poll_seconds", "retry_seconds"))
+            <= 0
+        ):
+            raise ValueError("客户端等待时间必须大于 0")
     url = urlparse(cfg["tq_mcp"]["url"])
     web = cfg["output"]["web"]
+    if (
+        mode == "agent"
+        and remote.hostname in ("localhost", "127.0.0.1", "::1")
+        and remote.port in {url.port, web["port"] if web["enabled"] else url.port}
+    ):
+        raise ValueError("本机行情转发端口不能与分析服务的端口重复")
     if (
         url.hostname != "127.0.0.1"
         or url.scheme != "http"
@@ -117,11 +154,13 @@ def load_config():
     return cfg
 
 
-async def serve():
+async def serve(mode=None):
     os.umask(0o077)
-    cfg = load_config()
+    cfg = load_config(mode)
+    mode = cfg["deployment"]["mode"]
     Path("var").mkdir(exist_ok=True)
-    with open("var/service.lock", "a+") as lock:
+    lockfile = "var/market.lock" if mode == "market" else "var/service.lock"
+    with open(lockfile, "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for key in ("NO_PROXY", "no_proxy"):
             os.environ[key] = ",".join(
@@ -141,21 +180,34 @@ async def serve():
                 result.append(value)
             return tuple(result)
 
-        credentials = take([tq["username_env"], tq["password_env"]])
+        credentials = take([tq["username_env"], tq["password_env"]], mode != "agent")
         notify = take(
-            [feishu["webhook_env"], feishu["signing_secret_env"]], feishu["enabled"]
+            [feishu["webhook_env"], feishu["signing_secret_env"]],
+            mode != "market" and feishu["enabled"],
         )
-        state = State(cfg)
-        if not state.python.is_file():
-            raise SystemExit("找不到配置的 Python 环境")
-        market = Market(cfg, credentials)
-        engine = Engine(state, market, notify if feishu["enabled"] else None)
+        if mode != "standalone":
+            opts = cfg["market_server" if mode == "market" else "market_client"]
+            (token,) = take([opts["token_env"]])
+            if (
+                len(token) < 32
+                or not token.isascii()
+                or not token.isprintable()
+                or " " in token
+            ):
+                raise SystemExit(
+                    "GGOLD 行情令牌必须为至少 32 位无空格的可打印 ASCII 字符"
+                )
+        os.environ.pop("GGOLD_MARKET_TOKEN", None)
+        market = (
+            RemoteMarket(opts, token) if mode == "agent" else Market(cfg, credentials)
+        )
+        state = None
 
-        def listener(app, port):
+        def listener(app, port, host="127.0.0.1"):
             return LocalServer(
                 uvicorn.Config(
                     app,
-                    host="127.0.0.1",
+                    host=host,
                     port=port,
                     access_log=False,
                     log_level="warning",
@@ -164,10 +216,24 @@ async def serve():
                 )
             )
 
-        servers = [listener(build_mcp(engine), urlparse(tq["url"]).port)]
-        web = cfg["output"]["web"]
-        if web["enabled"]:
-            servers.append(listener(website(engine), web["port"]))
+        if mode == "market":
+            servers = [
+                listener(
+                    market_mcp(market, token, opts["host"]), opts["port"], opts["host"]
+                )
+            ]
+        else:
+            from .agent import Engine
+
+            state = State(cfg)
+            if not state.python.is_file():
+                raise SystemExit("找不到配置的 Python 环境")
+            engine = Engine(state, market, notify if feishu["enabled"] else None)
+            servers = [listener(build_mcp(engine), urlparse(tq["url"]).port)]
+            web = cfg["output"]["web"]
+            if web["enabled"]:
+                servers.append(listener(website(engine), web["port"]))
+        logging.getLogger("ggold").info("启动 GGold %s", mode)
         stop = asyncio.Event()
         for sig in (signal.SIGINT, signal.SIGTERM):
             asyncio.get_running_loop().add_signal_handler(sig, stop.set)
@@ -178,30 +244,42 @@ async def serve():
                 if any(t.done() for t in listeners):
                     raise RuntimeError("监听器未启动")
                 await asyncio.sleep(0.05)
-            market.start()
-            jobs = [
-                asyncio.create_task(coro)
-                for coro in (engine.run(), engine.clock(), stop.wait())
-            ]
+            jobs.append(asyncio.create_task(stop.wait()))
+            if mode == "agent":
+                jobs.append(asyncio.create_task(market.run()))
+            else:
+                market.start()
+            if state:
+                jobs.extend(
+                    [
+                        asyncio.create_task(engine.run()),
+                        asyncio.create_task(engine.clock()),
+                    ]
+                )
             done, _ = await asyncio.wait(
                 jobs + listeners, return_when=asyncio.FIRST_COMPLETED
             )
             for t in done:
                 t.result()
         finally:
-            jobs.extend(state.jobs.values())
+            if state:
+                jobs.extend(state.jobs.values())
             for job in jobs:
                 job.cancel()
             await asyncio.gather(*jobs, return_exceptions=True)
             for server in servers:
                 server.should_exit = True
             await asyncio.gather(*listeners, return_exceptions=True)
-            market.close()
-            state.db.close()
+            if mode != "agent":
+                market.close()
+            if state:
+                state.db.close()
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger("ggold").setLevel(logging.INFO)
     logging.getLogger("httpx").setLevel(logging.ERROR)
-    asyncio.run(serve())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", nargs="?", choices=("standalone", "market", "agent"))
+    asyncio.run(serve(parser.parse_args().mode))

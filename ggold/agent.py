@@ -87,7 +87,6 @@ class Engine:
                     slot = current
             else:
                 self.next_run = None
-                slot = None
             if not self.running:
                 self.status = (
                     "等待行情"

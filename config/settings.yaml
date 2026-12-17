@@ -1,5 +1,23 @@
 # GGold 应用配置。修改后重启服务生效。
-version: 1
+version: 2
+
+deployment:
+  mode: standalone  # standalone / market / agent，启动参数优先
+
+# market 只开放只读行情。默认通过 SSH 隧道或反向代理访问。
+market_server:
+  host: 127.0.0.1
+  port: 8011
+  token_env: GGOLD_MARKET_TOKEN
+
+# agent 通过此地址获取行情，tq_mcp.url 仍是 Codex 在本机使用的接口。
+market_client:
+  url: http://127.0.0.1:8011/mcp
+  token_env: GGOLD_MARKET_TOKEN
+  timeout_seconds: 40
+  poll_seconds: 1
+  reconnect: true
+  retry_seconds: 5
 
 market:
   # 天勤 query_quotes 的筛选条件。覆盖五家交易场所的未到期商品期货。

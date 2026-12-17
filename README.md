@@ -2,12 +2,58 @@
 
 在本机运行的国内商品期货研究助手。打开 [本地看板](http://127.0.0.1:8000/) 查看最新建议、历史记录和 GPT 设置的关注条件。在行情有效时可以点击「立即分析」。网页采用 FastAPI 与原生 HTML、CSS、JavaScript，无需前端构建。
 
-## 启动与停止
+## v0.2.0 部署模式
 
-当前机器已通过交互式 Bash 提供 `TQ_USERNAME` 和 `TQ_PASSWORD`，启动脚本会在缺失变量时加载该环境。首次在其他机器运行时，请准备 uv、Codex 登录和天勤凭据。使用项目根目录执行以下命令。
+同一仓库可在两台 Linux 服务器上分别运行行情和分析。默认仍为单机。使用 `./run.sh` 时读取 `config/settings.yaml` 的 `deployment.mode`，显式传入的模式优先。本版保留原来的 SQLite 表和研究目录，无需迁移表结构。
+
+| 启动命令 | 所需配置 | 默认监听地址 |
+| --- | --- | --- |
+| `./run.sh standalone` | 天勤凭据、Codex 登录 | 本机网页 8000、研究 MCP 8001 |
+| `./run.sh market` | 天勤凭据、共享行情令牌 | 本机只读行情 MCP 8011 |
+| `./run.sh agent` | Codex 登录、共享行情令牌、行情地址 | 本机网页 8000、研究 MCP 8001 |
+
+### 两台机器首次部署
+
+两端使用同一版本，准备 uv 和 Bash，确保系统时间同步。跨机器传输数据前核对行情许可。下面使用 SSH 本地转发，两端都无需把 GGold 端口暴露到公网。
+
+1. 生成一次随机令牌，例如 `openssl rand -hex 32`。通过安全渠道在两端设置相同的 `GGOLD_MARKET_TOKEN`。令牌至少 32 位，不写进 Git。前台可用 `read -rsp 'Market token ' GGOLD_MARKET_TOKEN && export GGOLD_MARKET_TOKEN` 输入。
+2. 在行情机设置 `TQ_USERNAME`、`TQ_PASSWORD`，在项目根目录运行以下命令。合约范围只由行情机的 `market` 配置决定。此端不需要 Codex 或飞书账号。
+
+   ```bash
+   uv sync --locked --python 3.11 --no-default-groups --group market
+   ./run.sh market
+   ```
+
+3. 在分析机的单独终端建立并保持隧道，将 `user@market-host` 替换为行情机 SSH 地址。长期运行时需另行管理隧道的重连。
+
+   ```bash
+   ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:8011:127.0.0.1:8011 user@market-host
+   ```
+
+4. 在分析机完成 Codex 登录，设置同一令牌。无需天勤账号。保留 `market_client.url` 默认值 `http://127.0.0.1:8011/mcp`，不要改动本地研究接口 `tq_mcp.url`。如使用 HTTPS，请通过 TLS 反向代理转发到行情机本地 8011，保留 Authorization、重写 Host 为上游本地地址，配置完整的 HTTPS 地址及 /mcp 路径。客户端直连，忽略环境代理，远程明文 HTTP 会被拒绝。
+
+   ```bash
+   uv sync --locked --python 3.11 --no-default-groups --group agent
+   codex login status
+   ./run.sh agent
+   ```
+
+5. 在分析机访问 `http://127.0.0.1:8000/api/status`，确认 `market_error` 为空且 `market.total` 大于零。休市时自动调度暂停。可从个人电脑运行 `ssh -NT -L 8000:127.0.0.1:8000 user@agent-host`，再打开本地看板。
+
+行情端只提供 `snapshot`、`history` 两个 MCP 工具。分析端建立连接后同步全部合约，默认每秒拉取增量，定时分析前刷新全量。游标失效或合约变化时重新同步。检测到断线会清空内存行情，默认每 5 秒重连，已发布的报告仍可查看。K 线和 Tick 数据由分析端写入本地 CSV。研究工具、脚本、额外关注、数据库、网页与飞书均在分析端运行。行情端共享令牌与 Codex 本地 MCP 临时令牌相互独立。
+
+迁移单机数据时先停止原服务，备份并将原 `var/` 复制到分析端，保留目录权限。仅恢复可信脚本。若启用按交易日复用会话，新机器可能缺少旧 Codex 线程，建议迁移后先用默认的 `new_each_run`。
+
+### 后台服务
+
+使用 `./service.sh start market` 或 `./service.sh start agent` 启动相应角色。省略模式时沿用 YAML。每台机器同一用户只管理一个 ggold 单元，切换命令行角色时先 stop 再 start。两端 systemd 的环境变量可分别放入项目根目录的 `.env`，每行 `变量名=值`，权限设为 600，勿提交。前台 `run.sh` 使用导出的环境变量，不解析该文件。
+
+## 单机启动与停止
+
+请通过环境变量提供 `TQ_USERNAME` 和 `TQ_PASSWORD`，启动脚本会在缺失变量时加载该环境。首次在其他机器运行时，请准备 uv、Codex 登录和天勤凭据。使用项目根目录执行以下命令。
 
 ```bash
-uv sync --locked --python 3.11
+uv sync --locked --python 3.11 --no-dev
 codex login status
 ./run.sh
 ```
