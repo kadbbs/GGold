@@ -106,7 +106,7 @@ output:
     host: 127.0.0.1
     port: 8000
   feishu:
-    enabled: false             # 配好以下环境变量后可改为 true
+    enabled: false             # 配置 FEISHU_WEBHOOK 后可改为 true
     webhook_env: FEISHU_WEBHOOK
-    signing_secret_env: FEISHU_SIGNING_SECRET
+    signing_secret_env: FEISHU_SIGNING_SECRET  # 仅开启签名校验时需要
     push: each_run             # 可改为 on_change，仅在建议变化时推送

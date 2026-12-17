@@ -19,7 +19,7 @@ chmod 600 .env
 nano .env
 ```
 
-行情机填写天勤账号和密码。分析机仅在启用飞书推送时填写 Webhook 和签名密钥，并将 `config/settings.yaml` 中的 `output.feishu.enabled` 改为 `true`。
+行情机填写天勤账号和密码。分析机仅在启用飞书推送时填写 `FEISHU_WEBHOOK`，并将 `config/settings.yaml` 中的 `output.feishu.enabled` 改为 `true`。仅当机器人开启签名校验时，才需要填写 `FEISHU_SIGNING_SECRET`。
 
 ## 国内行情机
 

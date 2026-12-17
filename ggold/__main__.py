@@ -188,10 +188,8 @@ async def serve(mode=None):
             return tuple(result)
 
         credentials = take([tq["username_env"], tq["password_env"]], mode != "agent")
-        notify = take(
-            [feishu["webhook_env"], feishu["signing_secret_env"]],
-            mode != "market" and feishu["enabled"],
-        )
+        (webhook,) = take([feishu["webhook_env"]], mode != "market" and feishu["enabled"])
+        notify = (webhook, os.environ.pop(feishu["signing_secret_env"], None))
         if mode != "standalone":
             opts = cfg["market_server" if mode == "market" else "market_client"]
             (token,) = take([opts["token_env"]])

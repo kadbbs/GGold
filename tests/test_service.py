@@ -200,7 +200,8 @@ def test_mcp(engine):
     asyncio.run(test())
 
 
-def test_feishu_signature_and_changed_content(engine, monkeypatch):
+@pytest.mark.parametrize("secret", [None, "", "test-secret"])
+def test_feishu_signature_and_changed_content(engine, monkeypatch, secret):
     import base64
     import hashlib
     import hmac
@@ -224,13 +225,17 @@ def test_feishu_signature_and_changed_content(engine, monkeypatch):
             )
 
     monkeypatch.setattr(httpx, "AsyncClient", Fake)
-    engine.notify = ("https://example.invalid/test", "test-secret")
+    engine.notify = ("https://example.invalid/test", secret)
     engine.cfg["output"]["feishu"]["push"] = "on_change"
     report = {"summary": "测试内容", "ideas": [], "created": "12:00"}
     asyncio.run(engine.push(report))
     asyncio.run(engine.push({**report, "created": "12:05"}))
     assert len(requests) == 1
     body = requests[0]
+    if not secret:
+        assert set(body) == {"msg_type", "content"}
+        assert report["summary"] in body["content"]["text"]
+        return
     digest = hmac.new(
         (body["timestamp"] + "\ntest-secret").encode(), b"", hashlib.sha256
     ).digest()

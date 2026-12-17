@@ -51,7 +51,7 @@
 | `watches.enabled` | 是否评估和管理额外关注 |
 | `watches.active_outside_sessions` | 是否允许休市期间的额外唤醒 |
 | `runtime.background_jobs` | 是否提供 MCP 后台研究接口 |
-| `output.feishu.enabled` | 默认 false。配置 FEISHU_WEBHOOK、FEISHU_SIGNING_SECRET 后可开启 |
+| `output.feishu.enabled` | 默认 false。填写 FEISHU_WEBHOOK 后可开启。仅开启签名校验时需要 FEISHU_SIGNING_SECRET |
 | `output.feishu.push` | each_run 每轮推送，on_change 仅对内容完全相同的连续成功推送去重 |
 
 ## 关注条件

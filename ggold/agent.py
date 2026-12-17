@@ -39,16 +39,13 @@ async def send_feishu(webhook, secret, report):
         text.append(
             f"{' / '.join(idea['symbols'])} · {idea['direction']}\n{idea['advice']}\n风险提示  {idea['risk']}"
         )
-    timestamp = str(int(time.time()))
-    sign = base64.b64encode(
-        hmac.digest((timestamp + "\n" + secret).encode(), b"", "sha256")
-    ).decode()
-    data = {
-        "timestamp": timestamp,
-        "sign": sign,
-        "msg_type": "text",
-        "content": {"text": "\n\n".join(text)},
-    }
+    data = {"msg_type": "text", "content": {"text": "\n\n".join(text)}}
+    if secret:
+        timestamp = str(int(time.time()))
+        data["timestamp"] = timestamp
+        data["sign"] = base64.b64encode(
+            hmac.digest((timestamp + "\n" + secret).encode(), b"", "sha256")
+        ).decode()
     async with httpx.AsyncClient(timeout=10) as client:
         response = await client.post(webhook, json=data)
         response.raise_for_status()
