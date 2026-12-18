@@ -15,7 +15,8 @@ def test_local_roles(tmp_path):
         path.chmod(0o700)
 
     market, agent = tmp_path / "market", tmp_path / "agent"
-    for home in (market, agent):
+    single = tmp_path / "single"
+    for home in (market, agent, single):
         repo = home / "checkout"
         repo.mkdir(parents=True)
         shutil.copy(ROOT / "deploy.sh", repo)
@@ -26,9 +27,11 @@ def test_local_roles(tmp_path):
     script(
         tools / "uv",
         """
+echo "$*" > "$HOME/groups"
 p=.venv/lib/python3.11/site-packages/codex_cli_bin/bin
 mkdir -p "$p" .venv/bin
-ln -sf /bin/true "$p/codex"
+printf '#!/bin/bash\\necho "$*" >> "$HOME/login"\\n' > "$p/codex"
+chmod +x "$p/codex"
 printf '#!/bin/bash\\nexec "%s" "$@"\\n' "$PYTHON" > .venv/bin/python
 chmod +x .venv/bin/python
 """,
@@ -60,6 +63,19 @@ exec bash -c "${!#}"
             capture_output=True,
             text=True,
         )
+
+    assert deploy(single, "standalone", "user@market").returncode
+    shutil.copy(market / "checkout/.env", single / "checkout/.env")
+    result = deploy(single, "standalone")
+    assert result.returncode == 0, result.stderr
+    assert "--group market --group agent" in (single / "groups").read_text()
+    assert (single / "login").read_text().splitlines() == ["login status"]
+    assert (single / "actions").read_text().splitlines() == [
+        "preflight",
+        "apply standalone",
+    ]
+    assert not (single / ".config/ggold/market.token").exists()
+    assert not any((single / "checkout/var").iterdir())
 
     assert deploy(agent, "agent", "-oBad").returncode
     for _ in range(2):

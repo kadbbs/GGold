@@ -6,8 +6,8 @@ fail() { echo "$*" >&2; exit 1; }
 mode=${1:-}
 target=${2:-}
 case "$mode:$#" in
-    market:1|agent:1|agent:2) ;;
-    *) fail '用法  ./deploy.sh market 或 ./deploy.sh agent 用户名@行情机地址' ;;
+    standalone:1|market:1|agent:1|agent:2) ;;
+    *) fail '用法  ./deploy.sh standalone | market | agent [用户名@行情机地址]' ;;
 esac
 if [[ $mode == agent ]]; then
     if [[ -z $target && -f var/agent.env ]]; then
@@ -21,21 +21,27 @@ export PATH="$HOME/.local/bin:$PATH"
 if ! command -v uv >/dev/null; then
     curl -fsSL https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh
 fi
-uv sync --locked --python 3.11 --no-default-groups --group "$mode" --inexact
+groups=(--group "$mode")
+if [[ $mode == standalone ]]; then groups=(--group market --group agent); fi
+uv sync --locked --python 3.11 --no-default-groups "${groups[@]}" --inexact
 mkdir -p var
-if [[ $mode == market ]]; then
+if [[ $mode != agent ]]; then
     if [[ ! -f .env ]] && ! bash -ic 'test -n "$TQ_USERNAME" && test -n "$TQ_PASSWORD"' 2>/dev/null; then
         fail '请先在 ~/.bashrc 或项目 .env 中设置 TQ_USERNAME 和 TQ_PASSWORD'
     fi
+fi
+if [[ $mode != market ]]; then
+    cli=.venv/lib/python3.11/site-packages/codex_cli_bin/bin/codex
+    "$cli" login status || "$cli" login --device-auth
+fi
+if [[ $mode == market ]]; then
     mkdir -p "$HOME/.config/ggold"
     file="$HOME/.config/ggold/market.token"
     if [[ ! -e $file ]]; then
         (set -C; .venv/bin/python -c 'import secrets; print(secrets.token_hex(32))' > "$file")
     fi
     token=$(cat "$file")
-else
-    cli=.venv/lib/python3.11/site-packages/codex_cli_bin/bin/codex
-    "$cli" login status || "$cli" login --device-auth
+elif [[ $mode == agent ]]; then
     key=var/market_key
     [[ -f $key ]] || ssh-keygen -q -t ed25519 -N '' -C ggold-market -f "$key"
     opts=(-S none -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=12)
@@ -60,13 +66,15 @@ else
         token=$(fetch) || fail 'SSH 免密验证失败，请检查行情机的公钥登录设置'
     fi
 fi
-[[ $token =~ ^[0-9a-f]{64}$ ]] || fail '行情令牌无效，请检查行情机 ~/.config/ggold/market.token'
-tmp=$(mktemp "var/$mode.env.XXXXXX")
-{
-    printf 'GGOLD_MARKET_TOKEN=%s\n' "$token"
-    if [[ $mode == agent ]]; then printf 'GGOLD_SSH_TARGET=%s\n' "$target"; fi
-} > "$tmp"
-mv "$tmp" "var/$mode.env"
+if [[ $mode != standalone ]]; then
+    [[ $token =~ ^[0-9a-f]{64}$ ]] || fail '行情令牌无效，请检查行情机 ~/.config/ggold/market.token'
+    tmp=$(mktemp "var/$mode.env.XXXXXX")
+    {
+        printf 'GGOLD_MARKET_TOKEN=%s\n' "$token"
+        if [[ $mode == agent ]]; then printf 'GGOLD_SSH_TARGET=%s\n' "$target"; fi
+    } > "$tmp"
+    mv "$tmp" "var/$mode.env"
+fi
 if [[ $(loginctl show-user "$(id -un)" -p Linger --value) != yes ]]; then
     loginctl enable-linger "$(id -un)" || sudo loginctl enable-linger "$(id -un)"
 fi
