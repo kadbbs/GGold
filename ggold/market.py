@@ -8,6 +8,7 @@ import queue
 import re
 import threading
 import time
+import traceback
 from concurrent.futures import Future
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -105,6 +106,22 @@ def stats(rows, dt, days):
     )
 
 
+def connection_error(exc):
+    # SDK exceptions can include credentials, URLs or entire response bodies.
+    message = str(exc)
+    auth = re.match(r"用户权限认证失败 [(]([0-9]{3}),", message)
+    if auth:
+        return f"用户权限认证失败 HTTP {auth[1]}"
+    for prefix in ("调用名称服务失败", "您的账户不支持查看", "交易日历可以处理的范围为",
+                   "合约范围为空", "快期账户不能为空", "快期账户密码不能为空"):
+        if message.startswith(prefix):
+            return {"您的账户不支持查看": "行情权限不足",
+                    "交易日历可以处理的范围为": "交易日历超出支持范围"}.get(prefix, prefix)
+    if "Failed to resolve" in message or "Name or service not known" in message:
+        return "域名解析失败"
+    return type(exc).__name__
+
+
 class Market:
     def __init__(self, cfg, credentials):
         self.cfg = cfg
@@ -135,8 +152,10 @@ class Market:
                 ) as api:
                     self.serve(api)
             except Exception as exc:
-                self.error = "天勤连接异常，重试中 " + type(exc).__name__
-                log.warning(self.error)
+                self.error = "天勤连接异常，重试中 " + connection_error(exc)
+                frame = traceback.extract_tb(exc.__traceback__)[-1]
+                log.warning("%s (%s:%d %s)", self.error, frame.filename.rsplit("/", 1)[-1],
+                            frame.lineno, frame.name)
                 self.snapshot = ({}, {})
                 self.stopped.wait(20)
 
@@ -213,6 +232,8 @@ class Market:
                     )
                 fut.set_result(result)
             except Exception as exc:
+                log.warning("天勤请求 %s %s seconds=%s count=%s error=%s",
+                            kind, symbol, seconds, count, type(exc).__name__)
                 fut.set_exception(ValueError(f"行情请求失败 {type(exc).__name__}"))
 
     async def request(self, kind, symbol="", seconds=300, count=100):

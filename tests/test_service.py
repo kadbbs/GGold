@@ -117,18 +117,19 @@ def test_script(engine):
 
 
 def test_valid_advice(engine):
-    engine.codex = AsyncMock(return_value=Advice(summary="观望", ideas=[]))
+    engine.codex = AsyncMock(return_value=Advice(should_notify=False, summary="观望", ideas=[]))
     report = asyncio.run(engine.analyse([{"source": "schedule"}]))
     assert (
         report["summary"] == "观望"
         and "SHFE.au2702" in (engine.state.work / "market.csv").read_text()
     )
     engine.codex.return_value.ideas = [
-        Idea(symbols=["bad"], direction="观望", advice="等待", risk="无")
+        Idea(plan_id="test", revision=1, status="等待", symbols=["bad"], direction="观望", advice="等待", risk="无")
     ]
     with pytest.raises(AnalysisError):
         asyncio.run(engine.analyse([]))
     assert len(engine.state.history()) == 1
+    assert len(list((engine.state.work / "snapshots").glob("*.csv"))) == 2
     engine.market.snapshot[1]["valid"] = False
     with pytest.raises(AnalysisError):
         asyncio.run(engine.analyse([]))
@@ -172,6 +173,8 @@ def test_mcp(engine):
                         tools = {t.name for t in (await m.list_tools()).tools}
                         assert {
                             "history",
+                            "batch_history",
+                            "list_plans",
                             "market_snapshot",
                             "set_watch",
                             "start_research",
@@ -183,6 +186,15 @@ def test_mcp(engine):
                             not result.isError
                             and "SHFE.au2702" in result.content[0].text
                         )
+                        engine.market.request.side_effect = [
+                            [dict(datetime=1234567890123456789, close=42)], TimeoutError()
+                        ]
+                        result = await m.call_tool(
+                            "batch_history", {"symbols": ["SHFE.au2702", "SHFE.ag2702"]}
+                        )
+                        assert not result.isError
+                        assert result.structuredContent["SHFE.au2702"]["count"] == 1
+                        assert result.structuredContent["SHFE.ag2702"]["error"] == "TimeoutError"
                         result = await m.call_tool(
                             "set_watch",
                             {
@@ -273,3 +285,43 @@ def test_stale_data():
         "trading_time": {"day": [["09:00:00", "10:15:00"]], "night": []},
     }
     assert not stats({"q": q}, dt, {dt.date(): True})["valid"]
+
+
+def test_plan_notifications(engine, monkeypatch):
+    send = AsyncMock()
+    monkeypatch.setattr("ggold.agent.send_feishu", send)
+    engine.notify = ("unused", "")
+    idea = dict(plan_id="eg", revision=1, status="等待", symbols=["DCE.eg2702"],
+                direction="偏空", advice="等收盘确认", risk="假突破")
+    report = dict(should_notify=True, summary="4919", ideas=[idea], created="21:19")
+    engine.state.save(report)
+    assert engine.state.plans() == [idea]
+    asyncio.run(engine.push(report))
+    asyncio.run(engine.push({**report, "summary": "4927"}))
+    assert send.await_count == 1
+    idea.update(revision=2)
+    asyncio.run(engine.push({**report, "should_notify": False}))
+    assert send.await_count == 1
+    asyncio.run(engine.push(report))
+    idea.update(status="到期")
+    asyncio.run(engine.push(report))
+    assert send.await_count == 3
+    engine.state.save(report)
+    assert not engine.state.plans()
+    assert engine.state.plans(True) == [idea]
+
+
+def test_closed_bar(engine):
+    state = engine.state
+    watch = state.upsert(Watch(id="close", kind="bar_close", symbol="SHFE.au2702",
+                               reason="测试", op="lt", threshold=100))
+    stamp = int(now().timestamp()) * 10**9
+    bars = [dict(datetime=stamp - 60 * 10**9, close=101), dict(datetime=stamp, close=98)]
+    engine.market.request.return_value = bars
+    events = []
+    asyncio.run(state.check_bar(watch, events.append, engine.market))
+    assert not events
+    bars[0].update(close=99)
+    bars[1].update(datetime=stamp + 1)
+    asyncio.run(state.check_bar(watch, events.append, engine.market))
+    assert len(events) == 1 and "close=99" in events[0]["evidence"]

@@ -20,7 +20,7 @@ class Watch(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     id: str = Field(pattern=r"^[\w.-]{1,80}$")
     reason: str = Field(min_length=1, max_length=500)
-    kind: Literal["market_update", "at_time", "script"]
+    kind: Literal["bar_close", "market_update", "at_time", "script"]
     symbol: str | None = None
     field: Literal[
         "last_price", "volume", "open_interest", "bid_price1", "ask_price1"
@@ -29,6 +29,7 @@ class Watch(BaseModel):
     threshold: float | None = None
     at: datetime | None = None
     script: str | None = None
+    seconds: int = Field(default=60, gt=0)
     interval_seconds: int | None = Field(default=None, ge=1)
     cooldown_seconds: int | None = Field(default=None, ge=0)
     expires: datetime | None = None
@@ -36,7 +37,7 @@ class Watch(BaseModel):
 
     @model_validator(mode="after")
     def check(self):
-        if self.kind == "market_update" and (not self.symbol or self.threshold is None):
+        if self.kind in ("market_update", "bar_close") and (not self.symbol or self.threshold is None):
             raise ValueError("行情条件需要 symbol 和 threshold")
         if self.kind == "at_time" and not self.at:
             raise ValueError("定时条件需要 at")
@@ -76,6 +77,18 @@ class State:
         )
         return [dict(json.loads(body), id=i) for i, body in data]
 
+    def plans(self, include_closed=False):
+        rows = self.db.execute("""
+            SELECT idea FROM (
+              SELECT item.value AS idea, row_number() OVER (
+                PARTITION BY json_extract(item.value, '$.plan_id') ORDER BY reports.id DESC
+              ) AS rank FROM reports, json_each(reports.body, '$.ideas') item
+              WHERE json_extract(item.value, '$.plan_id') IS NOT NULL
+            ) WHERE rank=1
+        """)
+        active = {"等待", "已触发", "模拟入场"}
+        return [i for (body,) in rows if (i := json.loads(body))["status"] in active or include_closed]
+
     def save(self, report):
         return self.db.execute(
             "INSERT INTO reports(body) VALUES (?)",
@@ -108,6 +121,8 @@ class State:
         if watch.kind == "script":
             self.script(watch.script)
         w = watch.model_dump(mode="json")
+        if watch.kind != "bar_close":
+            w.pop("seconds")
         old = self.watches.get(watch.id)
         if old and all(old.get(k) == v for k, v in w.items()):
             return old
@@ -206,7 +221,35 @@ class State:
         finally:
             self.checking.discard(w["id"])
 
-    def tick(self, rows, stats, trigger):
+    async def check_bar(self, w, trigger, market):
+        try:
+            seconds = w["seconds"]
+            bars = await market.request("klines", w["symbol"], seconds, 3)
+            # A newer bar confirms the preceding bar has closed.
+            if len(bars) < 2:
+                raise ValueError("缺少已收盘K线")
+            bar, current = bars[-2:]
+            stamp = current["datetime"]
+            if not 0 <= time.time() - stamp / 1e9 < seconds:
+                return
+            if bar["datetime"] >= stamp or bar.get("close") is None:
+                raise ValueError("无有效收盘价")
+            if w.get("last_bar") == stamp:
+                return
+            if w["expires"] and datetime.fromisoformat(w["expires"]) <= now():
+                return
+            w["last_bar"] = stamp
+            value = bar["close"]
+            self.update(w, OPS[w["op"]](value, w["threshold"]),
+                        f"{w['symbol']} {seconds}s start_ns={bar['datetime']} close={value}", trigger)
+        except Exception as exc:
+            if self.watches.get(w["id"]) is w:
+                w["error"] = type(exc).__name__
+                self.persist(w)
+        finally:
+            self.checking.discard(w["id"])
+
+    def tick(self, rows, stats, trigger, market=None):
         opts = self.cfg["watches"]
         if not opts["enabled"] or not (
             stats.get("active") or opts["active_outside_sessions"]
@@ -239,11 +282,17 @@ class State:
                     w, now() >= datetime.fromisoformat(w["at"]), w["at"], trigger
                 )
             elif w["id"] not in self.checking and time.time() >= w["next_check"]:
-                w["next_check"] = time.time() + (
-                    w["interval_seconds"] or opts["script_interval_seconds"]
-                )
+                if w["kind"] == "bar_close":
+                    if not market or not stats.get("active") or not stats.get("valid"):
+                        continue
+                    delay = w["interval_seconds"] or min(5, w["seconds"])
+                    check = self.check_bar(w, trigger, market)
+                else:
+                    delay = w["interval_seconds"] or opts["script_interval_seconds"]
+                    check = self.check_script(w, trigger)
+                w["next_check"] = time.time() + delay
                 self.checking.add(w["id"])
-                task = asyncio.create_task(self.check_script(w, trigger))
+                task = asyncio.create_task(check)
                 name = "watch:" + w["id"]
                 self.jobs[name] = task
                 task.add_done_callback(lambda _, k=name: self.jobs.pop(k, None))

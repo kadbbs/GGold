@@ -141,7 +141,7 @@ def load_config(mode=None):
     limit = cfg["analysis"]["max_ideas"]
     if limit is not None and (type(limit) != int or limit < 1):
         raise ValueError("max_ideas 应为正整数或 null")
-    if cfg["output"]["feishu"]["push"] not in ("on_change", "each_run"):
+    if cfg["output"]["feishu"]["push"] not in ("meaningful", "on_change", "each_run"):
         raise ValueError("未知的飞书推送模式")
     exchanges = cfg["market"]["exchange_id"]
     if not exchanges or not set(exchanges) <= {"SHFE", "INE", "DCE", "CZCE", "GFEX"}:

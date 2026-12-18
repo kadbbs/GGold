@@ -1,4 +1,6 @@
+import asyncio
 import csv
+import logging
 import secrets
 from typing import Literal
 from urllib.parse import urlparse
@@ -19,6 +21,9 @@ def export(rows, path):
         writer.writeheader()
         writer.writerows(rows.values())
     path.with_suffix(".tmp").replace(path)
+
+
+log = logging.getLogger("ggold")
 
 
 class TokenAuth:
@@ -88,13 +93,51 @@ def build_mcp(engine):
         """天勤K线或Tick，datetime 为 Unix 纳秒，最后一根K线可能未完成。超过200条自动写入研究目录 CSV。"""
         if seconds <= 0:
             raise ValueError("周期需为正数")
-        data = await market.request(kind, symbol, seconds, count)
+        try:
+            data = await market.request(kind, symbol, seconds, count)
+        except Exception as exc:
+            log.warning("history %s %s seconds=%d count=%d error=%s",
+                        symbol, kind, seconds, count, type(exc).__name__)
+            raise
+        log.info("history %s %s seconds=%d count=%d rows=%d",
+                 symbol, kind, seconds, count, len(data))
         engine.queried.add(symbol)
         if data and (save_file or count > 200):
             path = state.work / f"{symbol}-{kind}-{seconds}-{count}.csv"
             export(dict(enumerate(data)), path)
             return dict(file=str(path), count=len(data))
         return dict(rows=data)
+
+    @mcp.tool()
+    async def batch_history(symbols: list[str], seconds: int = 300, count: int = 100,
+                            kind: Literal["klines", "ticks"] = "klines") -> dict[str, dict]:
+        """批量原始K线或Tick，逐合约返回CSV路径或错误。每批最多20个，最后一根可能未完成。"""
+        if not 1 <= len(symbols) <= 20:
+            raise ValueError("每批需1至20个合约")
+        slots = asyncio.Semaphore(4)
+
+        async def fetch(symbol):
+            async with slots:
+                try:
+                    return await history(symbol, kind, seconds, count, True)
+                except Exception as exc:
+                    return {"error": type(exc).__name__}
+
+        unique = list(dict.fromkeys(symbols))
+        tasks = [asyncio.create_task(fetch(s)) for s in unique]
+        try:
+            _, pending = await asyncio.wait(tasks, timeout=40)
+            return {s: ({"error": "TimeoutError"} if t in pending else t.result())
+                    for s, t in zip(unique, tasks)}
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    @mcp.tool()
+    async def list_plans(include_closed: bool = False) -> list[dict]:
+        """按 plan_id 查看已保存的最新计划状态，默认仅显示未结束计划。"""
+        return state.plans(include_closed)
 
     if cfg["analysis"]["history"] == "on_demand":
 
@@ -108,6 +151,8 @@ def build_mcp(engine):
         @mcp.tool()
         async def set_watch(watch: Watch) -> dict:
             """自主设置关注，稳定 id 用于更新。行情用实际 symbol、op、threshold，定时用带时区的 at。
+            bar_close 用 symbol、seconds（周期秒数）、op、threshold 比较上一根已完成K线收盘价，
+            下一根出现后确认，休市前最后一根可能延迟。仅为预警，需复核完整条件。
             脚本为研究目录中的 Python 文件，在 stdout 输出一行 {"match":true,"evidence":"说明"}。
             条件由假转真时重新唤醒分析。建议为短期关注设置 expires。"""
             if watch.symbol and watch.symbol not in market.snapshot[0]:

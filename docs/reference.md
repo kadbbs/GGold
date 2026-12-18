@@ -44,21 +44,28 @@
 | `schedule.interval_minutes` | 常规定时分析的间隔 |
 | `schedule.timeout_seconds` | 单次分析时限，默认 270 秒，临近截止前提醒模型收尾 |
 | `analysis.model` | 默认沿用已登录 Codex 的模型 |
-| `analysis.reasoning_effort` | 盘中默认 low，设为 null 沿用 Codex 配置 |
+| `analysis.reasoning_effort` | 盘中默认 medium，设为 null 沿用 Codex 配置 |
 | `analysis.session` | 默认每轮新会话，per_trading_day 按交易日复用 |
 | `analysis.extra_instructions` | 自定义偏好或要求，默认留空 |
 | `analysis.max_ideas` | 默认 null，不限制建议数 |
 | `watches.enabled` | 是否评估和管理额外关注 |
 | `watches.active_outside_sessions` | 是否允许休市期间的额外唤醒 |
 | `runtime.background_jobs` | 是否提供 MCP 后台研究接口 |
-| `output.feishu.enabled` | 默认 false。填写 FEISHU_WEBHOOK 后可开启。仅开启签名校验时需要 FEISHU_SIGNING_SECRET |
-| `output.feishu.push` | each_run 每轮推送，on_change 仅对内容完全相同的连续成功推送去重 |
+| `output.feishu.enabled` | 当前配置已开启，需填写 FEISHU_WEBHOOK。仅开启签名校验时需要 FEISHU_SIGNING_SECRET |
+| `output.feishu.push` | 默认 meaningful 仅通知实质变化，each_run 每轮推送，on_change 仅对内容完全相同的连续成功推送去重 |
+
+## 研究和通知
+
+每次分析保存原始 market.csv，snapshots/ 保留最近 288 轮（含本轮，以上海时间命名）。batch_history 每次支持 1 至 20 个合约，按合约返回原始 CSV 或错误，空结果为 rows=[]。不预筛指标，GPT 可自主计算。history 和批量请求记录参数、条数或错误类型。
+
+定时分析重新扫描全市场，关注事件另行核验，合并触发时两项都执行。每轮报告均保存。meaningful 模式要求 should_notify 为真，按 plan_id 比较最近成功推送的 revision 和 status，忽略普通报价及措辞变化。无计划的重要风险提示按文本去重。实质调整时递增版本，新计划使用新编号。list_plans 从报告读取每个计划的最新状态，include_closed=true 可查看已结束计划。旧版无编号建议仍可通过 past_advice 查询。状态、模拟成交和盈亏由 GPT 根据证据记录，系统不自动撮合。
 
 ## 关注条件
 
 GPT 可以用 set_watch 设定稳定 ID、触发类型、原因和过期时间。list_watches 查看，manage_watch 暂停、恢复和删除。满足条件只唤醒分析，不下单。
 
 - market_update 每秒检查一次最新行情快照，价格、成交量、持仓量及买卖一价支持 gt、lt、ge、le 比较。可能漏掉两次采样之间的瞬时变化。
+- bar_close 使用 symbol、seconds、op 和 threshold，在下一根 K 线出现时比较上一根收盘价。交易时段默认最多每 5 秒检查一次。休市前最后一根可能延迟确认，断线期间可能漏掉信号，需用历史数据复核。
 - at_time 使用带时区的时间，到期触发一次后停用。
 - script 运行研究目录中的 Python 文件。脚本需要在 30 秒内向标准输出写一行 JSON，如 `{"match":true,"evidence":"公告已更新"}`。默认每分钟检查，支持逐条覆盖。脚本读取的 market.csv 是最近一次分析的初始快照。
 - 持续满足的条件只在从假变真时触发一次。冷却期内的新触发会被忽略。

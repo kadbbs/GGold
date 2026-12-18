@@ -55,7 +55,7 @@ if os.getenv('STUB_AGENT'):
         if not self.state.watches:
             self.state.upsert(Watch(id='auto',kind='market_update',symbol=symbol,reason='test',
                 threshold=self.market.snapshot[0][symbol]['last_price']+1))
-        return Advice(summary='smoke',ideas=[])
+        return Advice(should_notify=False,summary='smoke',ideas=[])
     Engine.codex=codex
 """
 

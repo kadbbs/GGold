@@ -46,6 +46,7 @@ function details(report){
   for(const item of report.ideas){
     const card=el("section","","idea"), title=el("h3",""), risk=el("div","","risk");
     title.append(el("span",item.direction,"tag "+(directions[item.direction]||"")),el("span",item.symbols.join(" / ")));
+    if(item.status) title.append(el("span",item.status));
     risk.append(el("b","风险"),rich("span",item.risk));
     card.append(title,rich("p",item.advice),risk);
     box.append(card);
