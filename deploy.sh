@@ -3,6 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
 fail() { echo "$*" >&2; exit 1; }
+case "${1:-}" in
+    -h|--help|help) exec ./run.sh --help ;;
+esac
 mode=${1:-}
 target=${2:-}
 case "$mode:$#" in
@@ -16,7 +19,7 @@ if [[ $mode == agent ]]; then
     [[ $target =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(@[a-zA-Z0-9_][a-zA-Z0-9_.-]*)?$ ]] ||
         fail '请指定行情机的 用户名@地址 或 SSH 别名'
 fi
-./service.sh preflight
+./run.sh preflight
 export PATH="$HOME/.local/bin:$PATH"
 if ! command -v uv >/dev/null; then
     curl -fsSL https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh
@@ -78,5 +81,5 @@ fi
 if [[ $(loginctl show-user "$(id -un)" -p Linger --value) != yes ]]; then
     loginctl enable-linger "$(id -un)" || sudo loginctl enable-linger "$(id -un)"
 fi
-./service.sh apply "$mode"
-echo "本机 $mode 服务已提交启动，运行 ./service.sh logs 查看日志"
+./run.sh apply "$mode"
+echo "本机 $mode 服务已提交启动，运行 ./run.sh logs 查看日志"

@@ -82,6 +82,7 @@ def test_processes(tmp_path, split):
         url=url, poll_seconds=0.15, retry_seconds=0.3, timeout_seconds=4
     )
     cfg["output"]["web"]["port"] = web
+    cfg["output"]["feishu"]["enabled"] = False  # Never use local notification settings in subprocess tests.
     cfg["tq_mcp"]["url"] = f"http://127.0.0.1:{local}/mcp"
     cfg["schedule"]["trading_sessions_only"] = False
     procs = []

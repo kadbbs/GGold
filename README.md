@@ -26,7 +26,7 @@ nano .env
 确认本机可以连接天勤和 Codex，执行以下命令。
 
 ```bash
-./deploy.sh standalone
+./run.sh deploy standalone
 ```
 
 已有 Codex 登录会自动复用，首次使用按提示登录。行情和分析在同一个后台服务中运行，无需 SSH 配对或行情令牌。打开[本机看板](http://127.0.0.1:8000/) 查看建议。跳过下面的双机步骤。
@@ -38,7 +38,7 @@ nano .env
 在 `~/.bashrc` 中导出 `TQ_USERNAME` 和 `TQ_PASSWORD`，或在项目根目录的 `.env` 中填写这两个变量。已有配置可直接运行。
 
 ```bash
-./deploy.sh market
+./run.sh deploy market
 ```
 
 ### 海外分析机
@@ -46,7 +46,7 @@ nano .env
 把 `user@market-host` 换成能从分析机登录行情机的 SSH 用户名和地址，也可使用 SSH 别名。
 
 ```bash
-./deploy.sh agent user@market-host
+./run.sh deploy agent user@market-host
 ```
 
 首次按提示登录 Codex、核对 SSH 指纹并登录行情机。脚本自动添加专用公钥、同步行情令牌、建立隧道。断线后默认每 5 秒重试。行情端口无需对公网开放。
@@ -55,8 +55,20 @@ nano .env
 
 ## 日常操作
 
-- 在对应机器执行 `./service.sh status`、`./service.sh logs` 或 `./service.sh stop`。
-- 更新或机器重启后，单机执行 `./deploy.sh standalone`。双机部署时，行情机执行 `./deploy.sh market`，分析机执行 `./deploy.sh agent`，已保存的地址会复用。
+统一使用 `./run.sh`，旧的 `./service.sh` 和 `./deploy.sh` 命令仍可用。
+
+```bash
+./run.sh --help              # 查看全部命令
+./run.sh status              # 查看后台状态
+./run.sh logs                # 查看最近 50 条日志
+./run.sh start standalone    # 启动已部署的单机服务，运行中则保持不变
+./run.sh restart             # 重启现有服务，重新加载配置和 .env
+./run.sh stop                # 停止服务
+```
+
+- 双机分别用 `./run.sh start market` 和 `./run.sh start agent`。省略模式时按 `deployment.mode` 启动，默认单机。
+- `./run.sh` 无参数时沿用前台运行方式。前台需要自行导出环境变量。
+- 更新或机器重启后，单机执行 `./run.sh deploy standalone`。双机部署时，行情机执行 `./run.sh deploy market`，分析机执行 `./run.sh deploy agent`，已保存的地址会复用。
 - 首次启用退出登录后继续运行可能需要 sudo。分析使用当前用户权限，建议使用专用账号。交易时段默认每 5 分钟分析一次，消耗 Codex 额度，无自动下单功能。
 
 单机运行、配置和凭据位置见[配置参考](docs/reference.md)。

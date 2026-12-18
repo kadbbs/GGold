@@ -1,16 +1,16 @@
 # 手动部署与配置参考
 
-[返回双机部署](../README.md)
+[返回部署指南](../README.md)
 
 ## 三种部署模式
 
-同一仓库可在两台 Linux 服务器上分别运行行情和分析。默认仍为单机。使用 `./run.sh` 时读取 `config/settings.yaml` 的 `deployment.mode`，显式传入的模式优先。本版保留原来的 SQLite 表和研究目录，无需迁移表结构。
+同一仓库可在两台 Linux 服务器上分别运行行情和分析。默认仍为单机。使用 `./run.sh foreground` 或 `./run.sh start` 时读取 `config/settings.yaml` 的 `deployment.mode`，显式传入的模式优先。本版保留原来的 SQLite 表和研究目录，无需迁移表结构。
 
-| 启动命令 | 所需配置 | 默认监听地址 |
+| 前台启动命令 | 所需配置 | 默认监听地址 |
 | --- | --- | --- |
-| `./run.sh standalone` | 天勤凭据、Codex 登录 | 本机网页 8000、研究 MCP 8001 |
-| `./run.sh market` | 天勤凭据、共享行情令牌 | 本机只读行情 MCP 8011 |
-| `./run.sh agent` | Codex 登录、共享行情令牌、行情地址 | 本机网页 8000、研究 MCP 8001 |
+| `./run.sh foreground standalone` | 天勤凭据、Codex 登录 | 本机网页 8000、研究 MCP 8001 |
+| `./run.sh foreground market` | 天勤凭据、共享行情令牌 | 本机只读行情 MCP 8011 |
+| `./run.sh foreground agent` | Codex 登录、共享行情令牌、行情地址 | 本机网页 8000、研究 MCP 8001 |
 
 ### 双机部署与 SSH
 

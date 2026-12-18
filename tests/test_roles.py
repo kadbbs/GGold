@@ -21,7 +21,7 @@ def test_local_roles(tmp_path):
         repo.mkdir(parents=True)
         shutil.copy(ROOT / "deploy.sh", repo)
         shutil.copytree(ROOT / "config", repo / "config")
-        script(repo / "service.sh", 'echo "$*" >> "$HOME/actions"')
+        script(repo / "run.sh", 'echo "$*" >> "$HOME/actions"')
     (market / "checkout/.env").write_text("TQ_USERNAME=test\nTQ_PASSWORD=test\n")
     script(tools / "loginctl", "echo yes")
     script(
