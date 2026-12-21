@@ -117,7 +117,7 @@ def test_processes(tmp_path, split):
     def stop(p):
         p.terminate()
         try:
-            p.wait(7)
+            p.wait(15)
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait()
@@ -125,8 +125,9 @@ def test_processes(tmp_path, split):
 
     with httpx.Client(trust_env=False, timeout=2) as client:
 
-        def wait(predicate):
-            for _ in range(180):
+        def wait(predicate, timeout=18):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
                 try:
                     data = (
                         client.get(f"http://127.0.0.1:{web}/api/status")
@@ -143,11 +144,14 @@ def test_processes(tmp_path, split):
         try:
             if not split:
                 start("standalone")
+                wait(lambda d: d["market"].get("total") == 1, timeout=45)
                 wait(lambda d: len(d["reports"]) > 0)
                 assert (tmp_path / "standalone/var/research/market.csv").exists()
                 return
             server = start("market")
             start("agent")
+            # Cold-start imports in two separate interpreters can outlast the watch check.
+            wait(lambda d: d["market"].get("total") == 1, timeout=45)
             wait(lambda d: any("watch" in r["triggers"] for r in d["reports"]))
             assert (
                 client.get(url, headers={"Authorization": "Bearer wrong"}).status_code
@@ -158,7 +162,7 @@ def test_processes(tmp_path, split):
             stop(server)
             wait(lambda d: d["market_error"] and not d["market"])
             start("market")
-            wait(lambda d: d["market"].get("total") == 1 and not d["market_error"])
+            wait(lambda d: d["market"].get("total") == 1 and not d["market_error"], timeout=45)
         finally:
             for proc in reversed(procs):
                 if proc.poll() is None:

@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .ledger import record
 from .market import TZ, now
 
 OPS = {"gt": operator.gt, "lt": operator.lt, "ge": operator.ge, "le": operator.le}
@@ -62,6 +63,8 @@ class State:
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS watches(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS trades(plan TEXT PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
         self.watches = {
@@ -89,11 +92,16 @@ class State:
         active = {"等待", "已触发", "模拟入场"}
         return [i for (body,) in rows if (i := json.loads(body))["status"] in active or include_closed]
 
-    def save(self, report):
-        return self.db.execute(
-            "INSERT INTO reports(body) VALUES (?)",
-            (json.dumps(report, ensure_ascii=False),),
-        ).lastrowid
+    def save(self, report, rows=None):
+        with self.db:
+            self.db.execute("BEGIN")
+            if rows is not None:
+                for idea in report["ideas"]:
+                    record(self.db, report, idea, rows)
+            return self.db.execute(
+                "INSERT INTO reports(body) VALUES (?)",
+                (json.dumps(report, ensure_ascii=False),),
+            ).lastrowid
 
     def get(self, key):
         row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()

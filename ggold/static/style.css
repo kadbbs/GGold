@@ -67,3 +67,9 @@ time{display:none}.banner{padding:21px 18px}.metrics{justify-content:space-betwe
 #stamp{font-size:12px}.idea h3{font-size:17px}h2{font-size:19px}
 }
 a{color:var(--green);text-underline-offset:3px}.risk span{min-width:0}.summary small{line-height:1.6}
+[role=tablist]{gap:clamp(10px,2vw,24px);padding:0 14px;flex-wrap:wrap}
+.idea details{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.idea summary{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;cursor:pointer}
+.idea summary b:before{content:"▸ ";color:var(--muted)}
+.idea details[open] summary b:before{content:"▾ "}
+#findings h3{margin:12px 0}

@@ -118,3 +118,18 @@ output:
     webhook_env: FEISHU_WEBHOOK
     signing_secret_env: FEISHU_SIGNING_SECRET  # 仅开启签名校验时需要
     push: meaningful           # 实质变化才推送，也支持 each_run 和 on_change
+
+review:
+  enabled: true
+  reasoning_effort: high
+  timeout_seconds: 1200
+  loss_streak: 3  # 连续毛亏损达到此笔数时额外复盘一次，不控制交易
+  instructions: |
+    你是独立的模拟交易复盘研究员。按各组分别研究，逐笔解释盈利和亏损，
+    连亏组核查重复错误，时段组分析当时市场，日组做深入历史验证，周组检查跨日稳定性。
+    区分判断、执行、延迟、风险集中和随机波动。复核价格证据，费用未知则不报净收益。
+    每组只使用对应截止时间内可得的证据，不得用未来信息解释当时的决定。
+    自主选择研究方法、数据和指标，可编写脚本、回测、对比替代方案并提出可证伪假设。
+    保留研究依据、样本范围、反例、局限和可复现实验路径，核对以往结论是否仍成立。
+    区分事实、错误、假设、已验证及被推翻的结论。没有独立样本验证时 validated 留空。
+    不得根据少量盈亏固化策略，不得捏造结果。summary 简述主要发现与下一步验证计划。

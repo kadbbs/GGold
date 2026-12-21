@@ -124,7 +124,7 @@ def test_valid_advice(engine):
         and "SHFE.au2702" in (engine.state.work / "market.csv").read_text()
     )
     engine.codex.return_value.ideas = [
-        Idea(plan_id="test", revision=1, status="等待", symbols=["bad"], direction="观望", advice="等待", risk="无")
+        Idea(execution=None, plan_id="test", revision=1, status="等待", symbols=["bad"], direction="观望", advice="等待", risk="无")
     ]
     with pytest.raises(AnalysisError):
         asyncio.run(engine.analyse([]))
@@ -325,3 +325,98 @@ def test_closed_bar(engine):
     bars[1].update(datetime=stamp + 1)
     asyncio.run(state.check_bar(watch, events.append, engine.market))
     assert len(events) == 1 and "close=99" in events[0]["evidence"]
+
+
+def test_review_read_only(engine):
+    async def test():
+        app = build_mcp(engine)
+        async with app.app.router.lifespan_context(app.app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                    headers={"Authorization": "Bearer " + engine.review_token}) as client:
+                async with streamable_http_client(engine.cfg["tq_mcp"]["url"], http_client=client) as (read, write, _):
+                    async with ClientSession(read, write) as m:
+                        await m.initialize()
+                        assert not (await m.call_tool("trade_ledger", {})).isError
+                        result = await m.call_tool("set_watch", {"watch": dict(
+                            id="blocked", kind="market_update", symbol="SHFE.au2702",
+                            threshold=100, reason="测试")})
+                        assert result.isError and not engine.state.watches
+                        await m.call_tool("get_quotes", {"symbols": ["SHFE.au2702"]})
+                        assert not engine.queried
+    asyncio.run(test())
+
+
+def test_accounting_and_review(engine):
+    from ggold.ledger import trades, totals, local
+    from ggold.review import Findings, memory
+
+    rows = {"SHFE.au2702": {"volume_multiple": 10}}
+    fill = dict(time="2026-12-18 22:00:00", side="空", symbol="SHFE.au2702",
+                lots=1, price=99, stop=101, reference=100, thesis="原始依据",
+                evidence="报价记录", exit=None)
+    idea = dict(status="模拟入场", plan_id="one", symbols=list(rows),
+                advice="模拟入场", execution=fill)
+    report = dict(ideas=[idea], created="2026-12-18 22:00:10",
+                  coverage={"trading_day": "2026-12-21"})
+    state = engine.state
+    state.save(report, rows)
+    assert totals(trades(state.db))["closed"] == 0
+    idea.update(status="止损", advice="退出")
+    report.update(created="2026-12-18 22:10:00")
+    fill.update(exit=dict(time="2026-12-18 22:09:00", price=102, reference=101,
+                          best_close=98, worst_close=102, fees=4, after_report=98))
+    fill.update(stop=103)
+    with pytest.raises(ValueError):
+        state.save(report, rows)
+    assert len(state.history()) == 1
+    fill.update(stop=101)
+    state.save(report, rows)
+    with pytest.raises(ValueError):
+        state.save(report, rows)
+    row, = trades(state.db)
+    assert row["gross"] == -30 and row["net"] == -34 and row["slippage"] == 20
+    assert row["best_r"] == 0.5 and row["worst_r"] == -1.5
+    assert row["lag_seconds"] == 10 and row["delay_cost"] == 10
+    for name in ["two", "three"]:
+        idea.update(plan_id=name)
+        state.save(report, rows)
+
+    engine.codex = AsyncMock(side_effect=TimeoutError())
+    stamp = local("2026-12-19 03:00")
+    with pytest.raises(TimeoutError):
+        asyncio.run(engine.reviewer.once(stamp))
+    assert not state.get("review_done")
+    engine.codex = AsyncMock(return_value=Findings(summary="样本有限", facts=["3笔"],
+        mistakes=[], validated=[], rejected=[], hypotheses=["检验延迟"], experiments=[]))
+    asyncio.run(engine.reviewer.once(stamp))
+    review = engine.reviewer.dashboard()["reports"][0]
+    assert set(review["groups"]) == {"trade", "loss/three", "session/2026-12-19-夜盘"}
+    assert "检验延迟" in memory(state.db)
+    assert engine.codex.call_args.kwargs["review"]
+    engine = Engine(State(state.cfg), engine.market)
+    engine.codex = AsyncMock(return_value=Findings.model_validate(
+        {k: review[k] for k in Findings.model_fields}))
+    asyncio.run(engine.reviewer.once(stamp))
+    assert not engine.codex.called
+    asyncio.run(engine.reviewer.once(local("2026-12-25 15:01")))
+    assert set(engine.reviewer.dashboard()["reports"][0]["groups"]) == {
+        "daily/2026-12-21", "weekly/2026-12-25"}
+    engine.state.db.close()
+
+
+def test_local_tick_audit(tmp_path):
+    from ggold.ledger import audit_ticks, local
+    entry = "2026-12-18 21:00:00"
+    row = dict(entry=entry, exit="2026-12-18 21:00:02", published="2026-12-18 21:00:01",
+               price=101, exit_price=104, lots=1, symbol="SHFE.au2702",
+               multiplier=10, risk=20, side="多")
+    stamp = int(local(entry).timestamp())
+    path = tmp_path / "SHFE.au2702-ticks-300-3.csv"
+    ticks = ["datetime,id,bid_price1,bid_volume1,ask_price1,ask_volume1\n"] + [
+        f"{(stamp+i)*10**9},{i},{price},2,{price+1},1\n"
+        for i, price in enumerate([100, 98, 104])]
+    path.write_text("".join(ticks))
+    audit = audit_ticks(tmp_path, row)
+    assert (audit["best_r"], audit["worst_r"], audit["delay_cost"]) == (1.5, -1.5, -20)
+    path.write_text("".join(ticks[:2]+ticks[3:]))
+    assert not audit_ticks(tmp_path, row)

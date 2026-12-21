@@ -36,6 +36,7 @@ def website(engine):
             running=engine.running,
             interval=engine.cfg["schedule"]["interval_minutes"],
             next_run=engine.next_run,
+            review=engine.reviewer.dashboard(),
             watches=list(engine.state.watches.values()),
             reports=engine.state.history(30),
         )
@@ -138,6 +139,9 @@ def load_config(mode=None):
         for name, value in items.items():
             if cfg[section][name] != value:
                 raise ValueError(f"{section}.{name} 当前仅支持 {value}")
+    review = cfg.get("review", {})
+    if review.get("enabled") and (review["loss_streak"] < 2 or review["timeout_seconds"] <= 0):
+        raise ValueError("复盘连亏笔数至少为2且时限必须为正")
     limit = cfg["analysis"]["max_ideas"]
     if limit is not None and (type(limit) != int or limit < 1):
         raise ValueError("max_ideas 应为正整数或 null")
@@ -260,6 +264,8 @@ async def serve(mode=None):
             else:
                 market.start()
             if state:
+                if cfg.get("review", {}).get("enabled"):
+                    jobs.append(asyncio.create_task(engine.reviewer.run()))
                 jobs.extend(
                     [
                         asyncio.create_task(engine.run()),

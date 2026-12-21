@@ -52,18 +52,68 @@ function details(report){
     box.append(card);
   }
 }
+function reviewPanel(){
+  const {totals:t,reports,trades,status}=state.review;
+  $("title").textContent="模拟交易复盘";
+  $("stamp").textContent=status;
+  const box=$("advice"), summary=el("div","","summary");
+  summary.append(el("div",`已平仓 ${t.closed} 笔　${t.wins} 盈 / ${t.losses} 亏　${t.closed ? "胜率 "+(100*t.wins/t.closed).toFixed(1)+"%" : ""}`),
+    el("div",`毛盈亏 ${t.gross} 元　累计 ${t.gross_r} R`),
+    el("small",`净盈亏 ${t.net == null ? "暂无完整费用数据" : t.net+" 元"}　·　1R 为每笔初始风险，胜负按毛盈亏计算`));
+  box.replaceChildren(summary);
+  const labels={facts:"事实",mistakes:"错误",hypotheses:"待验证假设",validated:"已验证结论",rejected:"被推翻的结论",experiments:"实验与后续验证"};
+  for(const [index,r] of reports.entries()){
+    const btn=el("button","",index===0?"current":"");
+    btn.append(el("b",r.created),el("p",r.summary));
+    $("list").append(btn);
+    const show=()=>{
+      const card=el("section","","idea");
+      card.append(el("div",r.created,"meta"),el("h3",r.summary));
+      for(const [key,title] of Object.entries(labels)){
+        if(!r[key].length)continue;
+        card.append(el("b",title));
+        for(const item of r[key])card.append(el("p",item));
+      }
+      $("findings").replaceChildren(card);
+      for(const other of $("list").children)other.classList.toggle("current",other===btn);
+    };
+    btn.onclick=show;
+    if(!index){
+      const section=el("div","");
+      section.id="findings";box.append(section);show();
+    }
+  }
+  if(!reports.length)$("list").append(el("div","暂无复盘报告","meta"));
+  const ledger=el("section","","idea");
+  ledger.append(el("h3","最近模拟交易"));
+  for(const r of trades){
+    const item=el("details",""), heading=el("summary","");
+    heading.append(el("b",r.symbol+" · "+r.side+" "+r.lots+"手"),
+      el("span",r.exit ? r.gross+" 元　"+r.gross_r.toFixed(2)+" R" : "持仓中","tag"));
+    item.append(heading,el("p",r.plan_id,"meta"),el("p",r.thesis),
+      el("p",`入场 ${r.entry}　${r.price}　初始止损 ${r.stop}　报告滞后 ${r.lag_seconds} 秒`));
+    if(r.exit)item.append(el("p",`${r.status} ${r.exit}　${r.exit_price}　${r.exit_note}`),
+      el("p",`持仓最佳 / 最差 ${r.best_r??"—"} / ${r.worst_r??"—"} R　手续费 ${r.fees??"—"} 元　滑点成本 ${r.slippage??"—"} 元`),
+      el("p",`报告后报价 ${r.after_report??"—"}　${r.tick_check||"逐笔未核对"}`,"meta"));
+    ledger.append(item);
+  }
+  if(!trades.length)ledger.append(el("p","暂无模拟成交","meta"));
+  box.append(ledger);
+}
 function draw(){
   if(!state)return;
   const reports=Array.from(new Map([...state.reports,...older].map(r=>[r.id,r])).values());
   const report=selected || reports[0];
-  const view=JSON.stringify([reports.length,reports[0]?.id,selected?.id,tab,state.running,state.watches]);
+  const view=JSON.stringify([reports.length,reports[0]?.id,selected?.id,tab,state.running,state.watches,tab==="review"?state.review:null]);
   if(lastView===view)return;
   lastView=view;
-  details(report);
+  if(tab!=="review")details(report);
+  $("review").setAttribute("aria-selected",tab==="review");
   $("reports").setAttribute("aria-selected",tab==="reports");
   $("watches").setAttribute("aria-selected",tab==="watches");
   $("list").replaceChildren();
   $("more").hidden=tab!=="reports" || !reports.length || reports.at(-1).id<=1;
+  if(tab==="review")return reviewPanel();
   if(tab==="reports"){
     for(const entry of reports){
       const btn=el("button","",entry.id===report.id?"current":"");
@@ -76,10 +126,10 @@ function draw(){
     if(!reports.length)$("list").append(el("div","暂无历史记录","meta"));
   }else{
     for(const w of state.watches){
-      const card=el("div",""), kind={script:"脚本",at_time:"定时",market_update:"行情"}[w.kind];
+      const card=el("div",""), kind={bar_close:"K线收盘",script:"脚本",at_time:"定时",market_update:"行情"}[w.kind];
       card.append(el("b",kind+" · "+(w.error?"检查异常":w.enabled?"监测中":"已停用")),el("p",w.reason));
       const op={gt:">",ge:"≥",lt:"<",le:"≤"}[w.op];
-      const desc=w.kind==="market_update"?[w.symbol,({last_price:"最新价",volume:"成交量",open_interest:"持仓量",ask_price1:"卖一",bid_price1:"买一"})[w.field],op,w.threshold].join(" "):w.at||w.script;
+      const desc=w.kind==="bar_close"?[w.symbol,w.seconds+"秒收盘",op,w.threshold].join(" "):w.kind==="market_update"?[w.symbol,({last_price:"最新价",volume:"成交量",open_interest:"持仓量",ask_price1:"卖一",bid_price1:"买一"})[w.field],op,w.threshold].join(" "):w.at||w.script;
       card.append(el("p",desc,"meta"));
       $("list").append(card);
     }
@@ -139,6 +189,6 @@ $("more").onclick=async()=>{
   }catch{error("历史记录读取失败。");}
   finally{$("more").disabled=false;}
 };
-for(const key of ["reports","watches"])$(key).onclick=()=>{tab=key;draw();};
+for(const key of ["reports","watches","review"])$(key).onclick=()=>{tab=key;draw();};
 function clock(){$("clock").textContent=localTime(Date.now());}
 clock();setInterval(clock,1000);load();setInterval(load,3000);

@@ -2,6 +2,9 @@ import asyncio
 import csv
 import logging
 import secrets
+from contextvars import ContextVar
+
+from .ledger import trades
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -26,13 +29,28 @@ def export(rows, path):
 log = logging.getLogger("ggold")
 
 
+review_request = ContextVar("review_request", default=False)
+
+
+def require_analysis():
+    if review_request.get():
+        raise PermissionError("复盘任务只读")
+
+
 class TokenAuth:
-    def __init__(self, app, token):
+    def __init__(self, app, token, review_token=None):
+        self.review_token = review_token
         self.app, self.token = app, token
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             key = dict(scope["headers"]).get(b"authorization", b"")
+            if self.review_token and secrets.compare_digest(key, b"Bearer " + self.review_token.encode()):
+                token = review_request.set(True)
+                try:
+                    return await self.app(scope, receive, send)
+                finally:
+                    review_request.reset(token)
             if not secrets.compare_digest(key, b"Bearer " + self.token.encode()):
                 return await Response(status_code=401)(scope, receive, send)
         await self.app(scope, receive, send)
@@ -58,7 +76,8 @@ def build_mcp(engine):
         ]
         start = max(0, offset)
         page = items[start : start + min(100, max(1, limit))]
-        engine.queried.update(q["symbol"] for q in page)
+        if not review_request.get():
+            engine.queried.update(q["symbol"] for q in page)
         return dict(
             coverage=coverage,
             count=len(items),
@@ -71,7 +90,8 @@ def build_mcp(engine):
         rows = market.snapshot[0]
         if len(symbols) > 100 or any(s not in rows for s in symbols):
             raise ValueError("请使用配置范围内的实际合约，每次最多100个")
-        engine.queried.update(symbols)
+        if not review_request.get():
+            engine.queried.update(symbols)
         return [rows[s] for s in symbols]
 
     @mcp.tool()
@@ -101,9 +121,11 @@ def build_mcp(engine):
             raise
         log.info("history %s %s seconds=%d count=%d rows=%d",
                  symbol, kind, seconds, count, len(data))
-        engine.queried.add(symbol)
+        if not review_request.get():
+            engine.queried.add(symbol)
         if data and (save_file or count > 200):
-            path = state.work / f"{symbol}-{kind}-{seconds}-{count}.csv"
+            target = state.work / "experiments" if review_request.get() else state.work
+            path = target / f"{symbol}-{kind}-{seconds}-{count}.csv"
             export(dict(enumerate(data)), path)
             return dict(file=str(path), count=len(data))
         return dict(rows=data)
@@ -135,6 +157,12 @@ def build_mcp(engine):
             await asyncio.gather(*tasks, return_exceptions=True)
 
     @mcp.tool()
+    async def trade_ledger(limit: int = 30, plan_id: str | None = None) -> list[dict]:
+        """模拟账本，最新在前。可按计划编号查询。费用未知时净收益为空。"""
+        rows = reversed(trades(state.db))
+        return [r for r in rows if not plan_id or r["plan_id"] == plan_id][:max(1, min(limit, 200))]
+
+    @mcp.tool()
     async def list_plans(include_closed: bool = False) -> list[dict]:
         """按 plan_id 查看已保存的最新计划状态，默认仅显示未结束计划。"""
         return state.plans(include_closed)
@@ -155,6 +183,7 @@ def build_mcp(engine):
             下一根出现后确认，休市前最后一根可能延迟。仅为预警，需复核完整条件。
             脚本为研究目录中的 Python 文件，在 stdout 输出一行 {"match":true,"evidence":"说明"}。
             条件由假转真时重新唤醒分析。建议为短期关注设置 expires。"""
+            require_analysis()
             if watch.symbol and watch.symbol not in market.snapshot[0]:
                 raise ValueError("未找到该合约")
             return state.upsert(watch)
@@ -169,6 +198,7 @@ def build_mcp(engine):
             id: str, action: Literal["pause", "resume", "delete"]
         ) -> str:
             """暂停、恢复或撤销一条关注。"""
+            require_analysis()
             state.control(id, action)
             return "OK"
 
@@ -177,6 +207,7 @@ def build_mcp(engine):
         @mcp.tool()
         async def start_research(script: str) -> dict:
             """异步运行研究目录下的 Python 脚本，返回日志文件名。跨分析轮次运行，服务退出时终止。"""
+            require_analysis()
             return dict(log=state.background(script))
 
-    return TokenAuth(mcp.streamable_http_app(), engine.token)
+    return TokenAuth(mcp.streamable_http_app(), engine.token, engine.review_token)
